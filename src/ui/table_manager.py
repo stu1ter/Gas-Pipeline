@@ -162,24 +162,35 @@ class TableManager(QObject):
         if display.empty:
             return
 
-        tab_widget, _ = self._create_table_widget()
-        table, proxy_model, source_model = self._make_table(display, visible_cols=6)
+        tab_widget, empty_table = self._create_table_widget()
 
-        lay = tab_widget.layout()
-        if lay is not None:
-            lay.addWidget(table)
+        source_model = PandasModel(display)
+        proxy_model = QSortFilterProxyModel(self.tabs)
+        proxy_model.setSourceModel(source_model)
+        proxy_model.setSortRole(Qt.ItemDataRole.UserRole)
 
-        sel_model = table.selectionModel()
+        empty_table.setModel(proxy_model)
+
+        for i in range(len(display.columns)):
+            empty_table.setColumnHidden(i, i >= 6)
+
+        empty_table.resizeColumnsToContents()
+        header = empty_table.horizontalHeader()
+        if header:
+            header.setStretchLastSection(False)
+            header.setSectionResizeMode(header.ResizeMode.Stretch)
+
+        sel_model = empty_table.selectionModel()
         if sel_model is not None:
             sel_model.selectionChanged.connect(
                 lambda sel, des, p=proxy_model: self._on_custom_row_selected(sel, p)
             )
 
         if proxy_model.rowCount() > 0:
-            table.selectRow(0)
+            empty_table.selectRow(0)
 
         self.custom_tables.append({
-            'table': table,
+            'table': empty_table,
             'proxy': proxy_model,
             'source': source_model
         })

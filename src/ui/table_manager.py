@@ -137,7 +137,7 @@ class TableManager(QObject):
 
         if isinstance(model, PandasModel):
             data = model.get_row_dict(row)
-            if mode == 1 and self.engine is not None:
+            if self.engine is not None:
                 pipe_num = data.get("Номер трубы")
                 if pipe_num and pipe_num != "Нет данных":
                     pipe_data = self.engine.get_pipe_details(str(pipe_num))

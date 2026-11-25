@@ -155,7 +155,8 @@ class DashboardWindow(QMainWindow):
 
         self.chart_renderer = ChartRenderer(
             on_defect_clicked=self._on_chart_defect_clicked,
-            on_class_clicked=self._on_chart_class_clicked
+            on_class_clicked=self._on_chart_class_clicked,
+            on_distance_clicked=self._on_chart_distance_clicked
         )
 
         for canvas in self.chart_renderer.get_canvases():
@@ -344,4 +345,14 @@ class DashboardWindow(QMainWindow):
     def _on_chart_class_clicked(self, label):
         tab_name = f"Класс {label}"
         filtered_df = self.current_df[self.current_df["Опасность"] == label]
+        self.table_manager.create_filtered_tab(tab_name, filtered_df)
+
+    # Создает вкладку с отфильтрованными данными по диапазону расстояний
+    def _on_chart_distance_clicked(self, x_start: float, x_end: float):
+        start_str = f"{int(x_start)}" if x_start.is_integer() else f"{x_start:.1f}"
+        end_str = f"{int(x_end)}" if x_end.is_integer() else f"{x_end:.1f}"
+
+        tab_name = f"Расстояние: {start_str} - {end_str} м"
+        filtered_df = self.engine.get_data_by_distance_range(x_start, x_end)
+
         self.table_manager.create_filtered_tab(tab_name, filtered_df)

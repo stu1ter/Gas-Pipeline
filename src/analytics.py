@@ -76,6 +76,15 @@ class AnalyticsEngine:
         # Берем только валидные числовые значения и переводим в список
         return self.df["Расстояние, м"].dropna().tolist()
 
+    # Получает данные по конкретному диапазону расстояний
+    def get_data_by_distance_range(self, x_start: float, x_end: float) -> pd.DataFrame:
+        if self.df.empty or "Расстояние, м" not in self.df.columns:
+            return pd.DataFrame()
+
+        # Фильтруем с учетом границ (включительно для левой, исключительно для правой)
+        mask = (self.df["Расстояние, м"] >= x_start) & (self.df["Расстояние, м"] < x_end)
+        return self.df[mask]
+
     # Подготовка данных для таблицы
     def get_table_data(self, mode: int) -> pd.DataFrame:
         if self.df.empty:

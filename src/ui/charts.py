@@ -1,4 +1,5 @@
 import pandas as pd
+import matplotlib.ticker as ticker
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle, Wedge
@@ -11,11 +12,13 @@ class ChartRenderer:
     DARK_BG = Palette.PANEL
     SPINE = Palette.BORDER
 
-    def __init__(self, on_defect_clicked=None, on_class_clicked=None):
+    def __init__(self, on_defect_clicked=None, on_class_clicked=None, on_distance_clicked=None):
         self.on_defect_clicked = on_defect_clicked
         self.on_class_clicked = on_class_clicked
+        self.on_distance_clicked = on_distance_clicked
 
-        self.fig_pie = Figure(figsize=(4, 3), dpi=100, constrained_layout=True)
+        # Отключаем constrained_layout для пирога, чтобы работал tight_layout
+        self.fig_pie = Figure(figsize=(6, 3), dpi=100, constrained_layout=False)
         self.canvas_pie = FigureCanvas(self.fig_pie)
         self.canvas_pie.mpl_connect('pick_event', self._on_pie_pick)
 
@@ -25,6 +28,7 @@ class ChartRenderer:
 
         self.fig_top = Figure(figsize=(4, 3), dpi=100, constrained_layout=True)
         self.canvas_top = FigureCanvas(self.fig_top)
+        self.canvas_top.mpl_connect('pick_event', self._on_hist_pick)
 
     def get_canvases(self) -> list[QWidget]:
         return [self.canvas_pie, self.canvas_bar, self.canvas_top]
@@ -43,11 +47,20 @@ class ChartRenderer:
             if label and self.on_class_clicked:
                 self.on_class_clicked(label)
 
+    def _on_hist_pick(self, event):
+        artist = event.artist
+        if isinstance(artist, Rectangle):
+            x_start = getattr(artist, 'custom_x_start', None)
+            x_end = getattr(artist, 'custom_x_end', None)
+            if x_start is not None and x_end is not None and self.on_distance_clicked:
+                self.on_distance_clicked(x_start, x_end)
+
     def redraw_all(self, engine, current_df: pd.DataFrame):
         self._draw_defect_types(engine)
         self._draw_danger_classes(engine)
         self._draw_distance_concentration(engine)
 
+        # Просто перерисовываем холсты, tight_layout уже применен внутри методов
         self.canvas_pie.draw_idle()
         self.canvas_bar.draw_idle()
         self.canvas_top.draw_idle()
@@ -65,6 +78,9 @@ class ChartRenderer:
     def _draw_defect_types(self, engine):
         fig = self.fig_pie
         fig.clear()
+
+        # ВАЖНО: возвращаем ручную настройку холста, чтобы убрать отступ слева
+        fig.set_size_inches(6, 3)
         ax = fig.add_subplot(111)
 
         data = engine.get_defect_types_chart_data()
@@ -76,19 +92,40 @@ class ChartRenderer:
             else:
                 plot_data = data
 
-            wedges, _, _ = ax.pie(
-                plot_data, labels=[str(x) for x in plot_data.index], autopct="%1.0f%%",
-                startangle=140,
+            # Возвращаем стандартный радиус (1.0), чтобы круг был крупным
+            wedges, _, autotexts = ax.pie(
+                plot_data, labels=None, autopct="%1.0f%%",
+                startangle=140, radius=1.0,
                 textprops={"fontsize": 8, "color": Palette.TEXT},
                 wedgeprops={"edgecolor": Palette.BG, "linewidth": 1},
             )
 
+            for autotext in autotexts:
+                autotext.set_color(Palette.TEXT)
+
             for i, wedge in enumerate(wedges):
                 wedge.set_picker(True)
                 wedge.custom_label = str(plot_data.index[i])
+
+            # Прижимаем легенду вплотную
+            ax.legend(
+                wedges,
+                [str(x) for x in plot_data.index],
+                loc="center left",
+                bbox_to_anchor=(0.95, 0.5),
+                fontsize=8,
+                frameon=False,
+                labelcolor=Palette.TEXT
+            )
+
+            # ВРУЧНУЮ убираем отступ слева (left=0.0) и сверху/снизу
+            # right=0.75 оставляет место для легенды
+            fig.subplots_adjust(left=0.0, right=0.75, top=0.9, bottom=0.05)
+
         else:
             ax.text(0.5, 0.5, "Нет данных", ha="center", va="center",
                     color=Palette.TEXT_DIM)
+            fig.subplots_adjust(left=0.0, right=1.0, top=0.9, bottom=0.1)
 
         self._theme(ax, "Типы дефектов")
 
@@ -148,10 +185,24 @@ class ChartRenderer:
         distances = engine.get_distance_chart_data()
 
         if distances:
-            ax.hist(distances, bins=30, color=Palette.KPI_PURPLE, edgecolor=Palette.BG)
+            _, bins, patches = ax.hist(
+                distances, bins=30, color=Palette.KPI_PURPLE, edgecolor=Palette.BG
+            )
             ax.set_xlabel("Расстояние, м", fontsize=8)
             ax.set_ylabel("Кол-во дефектов", fontsize=8)
             ax.grid(axis="y", alpha=0.15, color=Palette.TEXT)
+
+            def format_distance(x, pos):
+                if x >= 1000:
+                    return f"{int(x/1000)}k"
+                return f"{int(x)}"
+
+            ax.xaxis.set_major_formatter(ticker.FuncFormatter(format_distance))
+
+            for i, patch in enumerate(patches):
+                patch.set_picker(True)
+                patch.custom_x_start = bins[i]
+                patch.custom_x_end = bins[i+1]
         else:
             ax.text(0.5, 0.5, "Нет данных", ha="center", va="center",
                     color=Palette.TEXT_DIM)

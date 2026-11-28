@@ -56,26 +56,6 @@ class TableManager(QObject):
         self._setup_base_table(0, self.table_all, 'proxy_all', 'source_all')
         self._setup_base_table(1, self.table_summary, 'proxy_summary', 'source_summary')
 
-    # Создает модель, прокси и настраивает таблицу
-    def _make_table(self, display: pd.DataFrame, visible_cols: int) -> tuple[DataTable, QSortFilterProxyModel, PandasModel]:
-        table = DataTable()
-        source_model = PandasModel(display)
-        proxy_model = QSortFilterProxyModel(self.tabs)
-        proxy_model.setSourceModel(source_model)
-        proxy_model.setSortRole(Qt.ItemDataRole.UserRole)
-        table.setModel(proxy_model)
-
-        for i in range(len(display.columns)):
-            table.setColumnHidden(i, i >= visible_cols)
-
-        table.resizeColumnsToContents()
-        header = table.horizontalHeader()
-        if header:
-            header.setStretchLastSection(False)
-            header.setSectionResizeMode(header.ResizeMode.Stretch)
-
-        return table, proxy_model, source_model
-
     # Настраивает конкретную базовую таблицу
     def _setup_base_table(self, mode: int, table: DataTable, proxy_attr: str, source_attr: str):
         if self.engine is None:

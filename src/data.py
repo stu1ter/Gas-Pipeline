@@ -34,6 +34,17 @@ class DataLoader:
         "Высота, м",
     ]
 
+    NA_TOKENS: ClassVar[frozenset[str]] = frozenset({
+        "-", "—", "–", "−",
+        "", " ", "\u00a0",
+        "n/a", "na",
+        "nan", "none", "null", "<na>",
+        "нет", "нет данных",
+        "б/н", "н/д", "#н/д",
+        "?", "??",
+    })
+
+
     # Загружает CSV-файл, проверяет обязательные столбцы и выполняет очистку данных.
     def load_and_clean(self, filepath: str) -> pd.DataFrame:
         path = Path(filepath)
@@ -47,6 +58,7 @@ class DataLoader:
                 encoding="utf-8-sig",
                 dtype=str,
                 keep_default_na=False,
+                on_bad_lines="error",
             )
         except UnicodeDecodeError:
             df = pd.read_csv(
@@ -54,13 +66,12 @@ class DataLoader:
                 encoding="cp1251",
                 dtype=str,
                 keep_default_na=False,
+                on_bad_lines="error",
             )
 
-        # Убирает пробелы и замены пустоты на NaN
         df.columns = [str(col).strip() for col in df.columns]
         df = df.replace(r"^\s*$", pd.NA, regex=True)
 
-        # Проверяем наличие обязательных столбцов
         missing = [
             col for col in self.REQUIRED_COLUMNS
             if col not in df.columns
@@ -79,21 +90,14 @@ class DataLoader:
         df = df.copy()
 
         if "Расстояние, м_аном" in df.columns:
-            df = df.rename(
-                columns={
-                    "Расстояние, м_аном": "Расстояние, м"
-                }
-            )
+            df = df.rename(columns={"Расстояние, м_аном": "Расстояние, м"})
+        self._apply_na_tokens(df)
 
-        # Удаляем лишние пробелы в текстовых столбцах
         for col in df.select_dtypes(include=["object", "string"]).columns:
             df[col] = df[col].apply(
-                lambda value: value.strip()
-                if isinstance(value, str)
-                else value
+                lambda value: value.strip() if isinstance(value, str) else value
             )
 
-        # Приводим числовые столбцы к числовому типу
         for col in self.NUMERIC_COLUMNS:
             if col in df.columns:
                 values = (
@@ -102,55 +106,39 @@ class DataLoader:
                     .str.replace(",", ".", regex=False)
                     .str.strip()
                 )
-
-                df[col] = pd.to_numeric(
-                    values,
-                    errors="coerce",
-                )
+                df[col] = pd.to_numeric(values, errors="coerce")
 
         if "Глубина, %" in df.columns:
-            df.loc[
-                df["Глубина, %"] < 0,
-                "Глубина, %"
-            ] = pd.NA
+            df.loc[df["Глубина, %"] < 0, "Глубина, %"] = pd.NA
 
         for col in ["Расстояние, м", "Расстояние, м_швы"]:
             if col in df.columns:
                 df.loc[df[col] < 0, col] = pd.NA
 
-        # Очистка идентификаторов труб
         if "Номер трубы" in df.columns:
-            pipe = (
-                df["Номер трубы"]
-                .astype("string")
-                .str.strip()
-            )
-
+            pipe = df["Номер трубы"].astype("string").str.strip()
             missing_pipe = pipe.str.casefold().isin(
                 ["", "nan", "none", "<na>", "null"]
             )
-
             df["Номер трубы"] = pipe
             df.loc[missing_pipe, "Номер трубы"] = pd.NA
 
-        # Очистка значений опасности
         if "Опасность" in df.columns:
-            danger = (
-                df["Опасность"]
-                .astype("string")
-                .str.strip()
-                .str.lower()
-            )
-
+            danger = df["Опасность"].astype("string").str.strip().str.lower()
             valid_values = ["(a)", "(b)", "(c)"]
-
             df["Опасность"] = danger
-            df.loc[
-                ~df["Опасность"].isin(valid_values),
-                "Опасность"
-            ] = pd.NA
+            df.loc[~df["Опасность"].isin(valid_values), "Опасность"] = pd.NA
 
         return df
+
+    # Заменяет типовые маркеры пропусков на pd.NA."""
+    def _apply_na_tokens(self, df: pd.DataFrame) -> None:
+        na_cf = {t.casefold() for t in self.NA_TOKENS}
+
+        for col in df.select_dtypes(include=["object", "string"]).columns:
+            s = df[col].astype("string").str.strip()
+            mask = s.str.casefold().isin(na_cf).fillna(False)
+            df.loc[mask, col] = pd.NA
 
 # Модель pandas DataFrame для отображения данныx в таблице PyQt6.
 class PandasModel(QAbstractTableModel):

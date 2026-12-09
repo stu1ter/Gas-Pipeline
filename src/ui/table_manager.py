@@ -62,7 +62,16 @@ class TableManager(QObject):
             return
 
         display = self.engine.get_table_data(mode=mode)
-        visible_cols_count = 6 if mode == 0 else 5
+
+        if mode == 0:
+            expected_cols = [
+                "Номер трубы", "Расстояние, м", "Глубина, %",
+                "Глубина (история), %",
+                "Характер особенности", "Расположение", "Опасность",
+            ]
+            visible_cols_count = sum(1 for c in expected_cols if c in display.columns)
+        else:
+            visible_cols_count = 5
 
         if display.empty:
             table.setModel(PandasModel(display))

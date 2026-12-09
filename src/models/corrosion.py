@@ -1,4 +1,3 @@
-# models/corrosion.py
 import pandas as pd
 
 
@@ -96,6 +95,7 @@ class CorrosionSpeedModel:
             + latest_df["D_speed"].fillna(0) * dt / latest_df[col_map["thick"]] * 100.0
         ).clip(0, 100)
 
+        latest_df["Глубина (история), %"] = latest_df[col_map["depth"]]
         latest_df[col_map["depth"]] = latest_df["_pred_depth_pct"]
         latest_df[col_map["year"]] = target_year
         latest_df = latest_df.drop(

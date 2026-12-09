@@ -93,8 +93,13 @@ class AnalyticsEngine:
         if mode == 0:
             display = self.df.sort_values(by="Глубина, %", ascending=False, na_position="last")
             visible_cols = [
-                "Номер трубы", "Расстояние, м", "Глубина, %",
-                "Характер особенности", "Расположение", "Опасность",
+                "Номер трубы",
+                "Расстояние, м",
+                "Глубина, %",
+                "Глубина (история), %",
+                "Характер особенности",
+                "Расположение",
+                "Опасность",
             ]
             visible_cols = [c for c in visible_cols if c in display.columns]
             other_cols = [c for c in display.columns if c not in visible_cols]

@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QSplitter,
     QTabWidget,
@@ -14,6 +15,8 @@ from PyQt6.QtWidgets import (
 )
 
 from analytics import AnalyticsEngine
+from models.base import PredictionModel
+from models.corrosion import CorrosionSpeedModel
 from ui.charts import ChartRenderer
 from ui.overlay import LoadingOverlay
 from ui.table_manager import TableManager
@@ -28,9 +31,7 @@ from ui.theme import (
 from ui.widgets import DetailCard, KpiCard, make_filter_field
 
 
-# Инициализирует главное окно и загружает данные
 class DashboardWindow(QMainWindow):
-    # Инициализирует главное окно и загружает данные
     def __init__(self, full_df: pd.DataFrame):
         super().__init__()
         self.setWindowTitle("Gas Pipeline")
@@ -39,12 +40,17 @@ class DashboardWindow(QMainWindow):
         self.full_df = full_df
         self.current_df = full_df.copy()
         self.engine = AnalyticsEngine(self.current_df)
+
+        # Инициализация моделей
+        self.models: dict[str, PredictionModel] = {
+            "victoria": CorrosionSpeedModel()
+        }
+
         self._is_updating = False
 
         self._init_ui()
         self._load_initial_filters()
 
-    # Собирает основной каркас интерфейса
     def _init_ui(self):
         central = QWidget()
         central.setStyleSheet(f"background-color: {Palette.BG};")
@@ -59,7 +65,6 @@ class DashboardWindow(QMainWindow):
 
         self._overlay = LoadingOverlay(central, "Загрузка данных…")
 
-    # Создает панель с фильтрами
     def _build_filters(self) -> QFrame:
         panel = QFrame()
         panel.setObjectName("FilterPanel")
@@ -77,11 +82,24 @@ class DashboardWindow(QMainWindow):
         main_lay.setContentsMargins(0, 0, 0, 0)
         main_lay.setSpacing(12)
 
+        # 1. Комбобокс выбора модели
+        self.combo_model, model_w = make_filter_field("Модель", 240)
+        self.combo_model.addItem("Исторические данные", "history")
+        self.combo_model.addItem(self.models["victoria"].name, "victoria")
+        self.combo_model.currentIndexChanged.connect(self._on_model_changed)
+        main_lay.addWidget(model_w)
+
+        # 2. Комбобокс выбора участка
         self.combo_region, region_w = make_filter_field("Участок", 240)
         self.combo_region.currentIndexChanged.connect(self._on_region_changed)
         main_lay.addWidget(region_w)
 
+        # 3. Комбобокс выбора года
         self.combo_year, year_w = make_filter_field("Год", 100)
+
+        # Ограничиваем выпадающий список 5 видимыми элементами
+        self.combo_year.setMaxVisibleItems(5)
+
         main_lay.addWidget(year_w)
 
         filters_row.addWidget(main_group)
@@ -107,7 +125,6 @@ class DashboardWindow(QMainWindow):
 
         return panel
 
-    # Создает кнопку применения фильтров
     def _build_apply_button(self) -> QVBoxLayout:
         btn_box = QVBoxLayout()
         btn_box.setContentsMargins(0, 16, 0, 0)
@@ -124,7 +141,6 @@ class DashboardWindow(QMainWindow):
 
         return btn_box
 
-    # Создает панель с KPI-карточками
     def _build_kpi_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(12)
@@ -136,7 +152,6 @@ class DashboardWindow(QMainWindow):
             row.addWidget(card)
         return row
 
-    # Создает вертикальный разделитель для графиков и таблиц
     def _build_splitter(self) -> QSplitter:
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.setChildrenCollapsible(False)
@@ -145,7 +160,6 @@ class DashboardWindow(QMainWindow):
         splitter.setSizes([350, 400])
         return splitter
 
-    # Создает контейнер для графиков
     def _build_charts(self) -> QWidget:
         w = QWidget()
         w.setMinimumHeight(280)
@@ -164,7 +178,6 @@ class DashboardWindow(QMainWindow):
 
         return w
 
-    # Создает контейнер для таблиц и карточки деталей
     def _build_table(self) -> QWidget:
         w = QWidget()
         outer_lay = QHBoxLayout(w)
@@ -200,24 +213,70 @@ class DashboardWindow(QMainWindow):
         outer_lay.insertWidget(0, self.table_tabs, stretch=4)
         return w
 
-    # Заполняет начальные значения фильтров
     def _load_initial_filters(self):
-        regions = sorted(self.full_df["Регион"].dropna().unique())
-        self.combo_region.blockSignals(True)
-        self.combo_region.clear()
-        self.combo_region.addItems(regions)
-        self.combo_region.blockSignals(False)
-
+        self._update_region_list()
         self._on_region_changed()
         self.update_dashboard()
 
-    # Обновляет список годов при смене региона
+    # Обновляет список доступных участков в зависимости от выбранной модели
+    def _update_region_list(self):
+        model_key = self.combo_model.currentData()
+        current_region = self.combo_region.currentText()
+
+        if model_key == "history":
+            regions = sorted(self.full_df["Регион"].dropna().unique())
+        else:
+            # Оставляем только регионы, у которых есть минимум 2 уникальных года
+            years_count = self.full_df.groupby("Регион")["Год обследования"].nunique()
+            valid_regions = years_count[years_count >= 2].index
+            regions = sorted(valid_regions)
+
+        self.combo_region.blockSignals(True)
+        self.combo_region.clear()
+        self.combo_region.addItems(regions)
+
+        # Пытаемся сохранить текущий выбор, если он есть в новом списке
+        idx = self.combo_region.findText(current_region)
+        if idx >= 0:
+            self.combo_region.setCurrentIndex(idx)
+
+        self.combo_region.blockSignals(False)
+
+    # При смене модели обновляем и участки, и года
+    def _on_model_changed(self):
+        self._update_region_list()
+        self._on_region_changed()
+
+    # Обновляет список годов при смене региона или модели
     def _on_region_changed(self):
         region = self.combo_region.currentText()
+        if not region:
+            self.combo_year.clear()
+            return
+
         df_region = self.full_df.loc[self.full_df["Регион"] == region]
-        years = sorted(
-            str(int(y)) for y in df_region["Год обследования"].dropna().unique()
-        )
+        model_key = self.combo_model.currentData()
+
+        if model_key == "history":
+            # Исторические годы
+            years = sorted(
+                str(int(y)) for y in df_region["Год обследования"].dropna().unique()
+            )
+        else:
+            # Годы для прогноза (от последнего исторического + 1 до 2035)
+            hist_years = sorted(
+                int(y) for y in df_region["Год обследования"].dropna().unique()
+            )
+
+            if hist_years:
+                latest = max(hist_years)
+                end_year = 2035
+                if latest < end_year:
+                    years = [str(y) for y in range(latest + 1, end_year + 1)]
+                else:
+                    years = []
+            else:
+                years = []
 
         self.combo_year.blockSignals(True)
         self.combo_year.clear()
@@ -226,26 +285,26 @@ class DashboardWindow(QMainWindow):
 
         self._update_other_filters(df_region)
 
-    # Обновляет списки расположений и классов опасности
     def _update_other_filters(self, df: pd.DataFrame):
         self.combo_loc.blockSignals(True)
         self.combo_haz.blockSignals(True)
 
         self.combo_loc.clear()
         self.combo_loc.addItem("Все", "Все")
-        for loc in sorted(df["Расположение"].dropna().unique()):
-            self.combo_loc.addItem(AnalyticsEngine.LOC_MAP.get(loc, loc), loc)
+        if "Расположение" in df.columns:
+            for loc in sorted(df["Расположение"].dropna().unique()):
+                self.combo_loc.addItem(AnalyticsEngine.LOC_MAP.get(loc, loc), loc)
 
         self.combo_haz.clear()
         self.combo_haz.addItem("Все", "Все")
-        valid = [h for h in df["Опасность"].dropna().unique() if h in ["(a)", "(b)", "(c)"]]
-        for haz in sorted(valid):
-            self.combo_haz.addItem(haz, haz)
+        if "Опасность" in df.columns:
+            valid = [h for h in df["Опасность"].dropna().unique() if h in ["(a)", "(b)", "(c)"]]
+            for haz in sorted(valid):
+                self.combo_haz.addItem(haz, haz)
 
         self.combo_loc.blockSignals(False)
         self.combo_haz.blockSignals(False)
 
-    # Обновляет весь дашборд с отображением оверлея загрузки
     def update_dashboard(self):
         if self._is_updating:
             return
@@ -268,37 +327,64 @@ class DashboardWindow(QMainWindow):
             self.btn_apply.setEnabled(True)
             self._is_updating = False
 
-    # Выполняет фильтрацию данных и обновление всех компонентов
     def _perform_update(self):
         region = self.combo_region.currentText()
         year_str = self.combo_year.currentText()
         if not region or not year_str:
             return
 
-        year = float(year_str)
-        df_geo = self.full_df[
-            (self.full_df["Регион"] == region) & (self.full_df["Год обследования"] == year)
-        ]
+        year = int(year_str)
+        model_key = self.combo_model.currentData()
 
         filters = {
             "Расположение": self.combo_loc.currentData(),
             "Опасность": self.combo_haz.currentData(),
         }
 
-        self.engine = AnalyticsEngine(df_geo) # type: ignore
-        self.current_df = self.engine.filter_data(filters)
-        self.engine.df = self.current_df
+        if model_key == "history":
+            # Исторические данные
+            df_geo = self.full_df[
+                (self.full_df["Регион"] == region) & (self.full_df["Год обследования"] == year)
+            ]
+            self.engine = AnalyticsEngine(df_geo)
+            self.current_df = self.engine.filter_data(filters)
+            self.engine.df = self.current_df
+        else:
+            # Прогноз модели
+            model = self.models.get(model_key)
+            if not model:
+                return
 
+            try:
+                predicted_df = model.predict(self.full_df, region, year)
+            except Exception as e:
+                QMessageBox.warning(self, "Ошибка модели", str(e))
+                return
+
+            if predicted_df.empty:
+                # По идее сюда мы больше не должны попадать благодаря фильтрации комбобоксов,
+                # но оставим проверку на всякий случай
+                QMessageBox.information(
+                    self, "Модель",
+                    "Недостаточно данных для прогноза."
+                )
+                return
+
+            self.engine = AnalyticsEngine(predicted_df)
+            self.current_df = self.engine.filter_data(filters)
+            self.engine.df = self.current_df
+
+        # Очищаем старые кастомные вкладки
         while self.table_tabs.count() > 2:
             self.table_tabs.removeTab(2)
         self.table_manager.custom_tables.clear()
         self.table_tabs.setCurrentIndex(0)
 
+        # Обновляем интерфейс
         self._refresh_kpi()
         self.chart_renderer.redraw_all(self.engine, self.current_df)
         self.table_manager.update_tables(self.engine)
 
-    # Обновляет значения KPI-карточек
     def _refresh_kpi(self):
         k = self.engine.get_kpis()
         self.kpi_total.set_value(k["total"])
@@ -306,16 +392,13 @@ class DashboardWindow(QMainWindow):
         self.kpi_max.set_value(f"{k['max_depth']} %")
         self.kpi_unique.set_value(k["unique_defects"])
 
-    # Ресайзим оверлей при изменении размера главного окна
     def resizeEvent(self, event):
         super().resizeEvent(event)
-
         central = self.centralWidget()
         if central and hasattr(self, '_overlay') and self._overlay:
             self._overlay.setGeometry(central.rect())
             self._overlay.raise_()
 
-    # Обрабатывает клик средней кнопкой мыши по вкладкам
     def eventFilter(self, obj, event):
         tab_bar = self.table_tabs.tabBar()
         if (
@@ -330,24 +413,20 @@ class DashboardWindow(QMainWindow):
                 return True
         return super().eventFilter(obj, event)
 
-    # Обновляет карточку деталей при переключении вкладок
     def _on_tab_changed(self, index):
         self.table_manager.refresh_detail_for_tab(index)
 
-    # Создает вкладку с отфильтрованными данными по типу дефекта
     def _on_chart_defect_clicked(self, label):
         if label == "Другие":
             return
         filtered_df = self.current_df[self.current_df["Характер особенности"] == label]
         self.table_manager.create_filtered_tab(label, filtered_df)
 
-    # Создает вкладку с отфильтрованными данными по классу опасности
     def _on_chart_class_clicked(self, label):
         tab_name = f"Класс {label}"
         filtered_df = self.current_df[self.current_df["Опасность"] == label]
         self.table_manager.create_filtered_tab(tab_name, filtered_df)
 
-    # Создает вкладку с отфильтрованными данными по диапазону расстояний
     def _on_chart_distance_clicked(self, x_start: float, x_end: float):
         start_str = f"{int(x_start)}" if x_start.is_integer() else f"{x_start:.1f}"
         end_str = f"{int(x_end)}" if x_end.is_integer() else f"{x_end:.1f}"

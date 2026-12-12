@@ -1,5 +1,6 @@
+import numpy as np
 import pandas as pd
-import matplotlib.ticker as ticker
+from matplotlib import ticker
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle, Wedge
@@ -21,6 +22,14 @@ class ChartRenderer:
         self.fig_pie = Figure(figsize=(6, 3), dpi=100, constrained_layout=False)
         self.canvas_pie = FigureCanvas(self.fig_pie)
         self.canvas_pie.mpl_connect('pick_event', self._on_pie_pick)
+        self._profile_df = pd.DataFrame()
+        self._ax_profile = None
+        self._annot = None
+        self._hover_point = None
+        self._hover_point = None
+
+        self.canvas_pie.mpl_connect('motion_notify_event', self._on_profile_hover)
+        self.canvas_pie.mpl_connect('button_press_event', self._on_profile_click)
 
         self.fig_bar = Figure(figsize=(4, 3), dpi=100, constrained_layout=True)
         self.canvas_bar = FigureCanvas(self.fig_bar)
@@ -55,8 +64,173 @@ class ChartRenderer:
             if x_start is not None and x_end is not None and self.on_distance_clicked:
                 self.on_distance_clicked(x_start, x_end)
 
+    def _on_profile_hover(self, event):
+        if (
+            self._profile_df.empty
+            or self._annot is None
+            or self._ax_profile is None
+            or event.inaxes != self._ax_profile
+            or event.xdata is None
+        ):
+            if self._annot and self._annot.get_visible():
+                self._annot.set_visible(False)
+                if self._hover_point:
+                    self._hover_point.set_visible(False)
+                if self._hover_line:
+                    self._hover_line.set_visible(False)
+                self.canvas_pie.draw_idle()
+            return
+
+        x_vals = self._profile_df["dist_mid_km"].to_numpy()
+        idx = int(np.argmin(np.abs(x_vals - event.xdata)))
+        row = self._profile_df.iloc[idx]
+
+        x_span = max(float(x_vals.max() - x_vals.min()), 1.0)
+        if abs(event.xdata - row["dist_mid_km"]) > x_span * 0.05:
+            if self._annot.get_visible():
+                self._annot.set_visible(False)
+                if self._hover_point:
+                    self._hover_point.set_visible(False)
+                if self._hover_line:
+                    self._hover_line.set_visible(False)
+                self.canvas_pie.draw_idle()
+            return
+
+        diff = row["pred_max"] - row["hist_max"]
+        sign = "+" if diff >= 0 else ""
+        text = (
+            f"Участок: {row['dist_start_km']}–{row['dist_end_km']} км\n"
+            f"История: {row['hist_max']:.1f}%\n"
+            f"Прогноз: {row['pred_max']:.1f}% ({sign}{diff:.1f}%)"
+        )
+
+        self._annot.xy = (row["dist_mid_km"], row["pred_max"])
+        self._annot.set_text(text)
+        self._annot.set_visible(True)
+
+        x_offset = -125 if row["dist_mid_km"] > x_vals.min() + x_span * 0.65 else 10
+        y_offset = -45 if row["pred_max"] > 75.0 else 10
+        self._annot.set_position((x_offset, y_offset))
+
+        if self._hover_line:
+            self._hover_line.set_xdata([row["dist_mid_km"], row["dist_mid_km"]])
+            self._hover_line.set_visible(True)
+
+        if self._hover_point:
+            self._hover_point.set_offsets([
+                [row["dist_mid_km"], row["pred_max"]],
+                [row["dist_mid_km"], row["hist_max"]],
+            ])
+            self._hover_point.set_visible(True)
+
+        self.canvas_pie.draw_idle()
+
+    def _on_profile_click(self, event):
+        if (
+            self._profile_df.empty
+            or self._ax_profile is None
+            or event.inaxes != self._ax_profile
+            or event.xdata is None
+            or event.button != 1
+            or not self.on_distance_clicked
+        ):
+            return
+
+        x_vals = self._profile_df["dist_mid_km"].to_numpy()
+        idx = int(np.argmin(np.abs(x_vals - event.xdata)))
+        row = self._profile_df.iloc[idx]
+
+        x_span = max(float(x_vals.max() - x_vals.min()), 1.0)
+        if abs(event.xdata - row["dist_mid_km"]) <= x_span * 0.05:
+            self.on_distance_clicked(float(row["x_start"]), float(row["x_end"]))
+
+    def _draw_depth_profile(self, engine, current_df: pd.DataFrame):
+        fig = self.fig_pie
+        fig.clear()
+        fig.set_size_inches(6, 3)
+        ax = fig.add_subplot(111)
+        self._ax_profile = ax
+
+        profile_df = engine.get_depth_profile_data(bins=30)
+        self._profile_df = profile_df
+
+        if not profile_df.empty:
+            x = profile_df["dist_mid_km"].to_numpy()
+            y_hist = profile_df["hist_max"].to_numpy()
+            y_pred = profile_df["pred_max"].to_numpy()
+
+            target_year = None
+            if "Год обследования" in current_df.columns:
+                years = pd.Series(pd.to_numeric(current_df["Год обследования"], errors="coerce")).dropna()
+                if not years.empty:
+                    target_year = int(float(years.max()))
+
+            pred_label = f"Прогноз ({target_year})" if target_year else "Прогноз"
+
+            ax.plot(
+                x, y_pred, color="#FF7043", linewidth=1.8, marker="o", markersize=3.5, label=pred_label
+            )
+            ax.fill_between(x, y_hist, y_pred, color="#FF7043", alpha=0.18)
+
+            ax.plot(
+                x, y_hist, color=Palette.ACCENT, linewidth=1.8, marker="o", markersize=3.5, label="История"
+            )
+            ax.fill_between(x, 0, y_hist, color=Palette.ACCENT, alpha=0.12)
+            ax.set_xlabel("Расстояние вдоль трубы, км", fontsize=8)
+            ax.set_ylabel("Макс. глубина, %", fontsize=8)
+            ax.spines['top'].set_visible(False)
+            ax.spines['right'].set_visible(False)
+            ax.grid(True, linestyle="--", alpha=0.15, color=Palette.TEXT)
+            ax.set_axisbelow(True)
+
+            y_max = max(float(np.max(y_pred)), 10.0)
+            ax.set_ylim(0, min(105.0, y_max * 1.15))
+            ax.margins(x=0.02)
+
+            leg = ax.legend(
+                loc="upper right",
+                frameon=True,
+                facecolor=Palette.PANEL_ALT,
+                edgecolor=Palette.BORDER,
+                fontsize=8,
+            )
+            for text in leg.get_texts():
+                text.set_color(Palette.TEXT)
+
+            self._hover_line = ax.axvline(x[0], color="#FFFFFF", linestyle="--", linewidth=0.8, alpha=0.4, zorder=4, visible=False)
+            self._hover_point = ax.scatter([], [], color="#FFFFFF", s=35, zorder=5, visible=False)
+            self._annot = ax.annotate(
+                "",
+                xy=(0, 0),
+                xytext=(10, 10),
+                textcoords="offset points",
+                bbox={"boxstyle": "round,pad=0.4", "fc": Palette.PANEL_ALT, "ec": Palette.ACCENT, "lw": 1},
+                color=Palette.TEXT,
+                fontsize=8,
+                zorder=6,
+            )
+            self._annot.set_visible(False)
+
+            fig.subplots_adjust(left=0.11, right=0.97, top=0.88, bottom=0.17)
+        else:
+            ax.text(0.5, 0.5, "Нет данных для сравнения", ha="center", va="center", color=Palette.TEXT_DIM)
+            fig.subplots_adjust(left=0.05, right=0.95, top=0.9, bottom=0.1)
+
+        self._theme(ax, "Максимальная глубина коррозии по длине трубы")
+
     def redraw_all(self, engine, current_df: pd.DataFrame):
-        self._draw_defect_types(engine)
+        is_prediction = "Глубина (история), %" in current_df.columns
+
+        if is_prediction:
+            self._draw_depth_profile(engine, current_df)
+        else:
+            self._profile_df = pd.DataFrame()
+            self._ax_profile = None
+            self._annot = None
+            self._hover_point = None
+            self._hover_line = None
+            self._draw_defect_types(engine)
+
         self._draw_danger_classes(engine)
         self._draw_distance_concentration(engine)
 

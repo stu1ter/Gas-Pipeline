@@ -76,6 +76,54 @@ class AnalyticsEngine:
         # Берем только валидные числовые значения и переводим в список
         return self.df["Расстояние, м"].dropna().tolist()
 
+    # Возвращает профиль максимальной глубины (история vs прогноз) по длине трубопровода.
+    def get_depth_profile_data(self, bins: int = 30) -> pd.DataFrame:
+        required = {"Расстояние, м", "Глубина, %", "Глубина (история), %"}
+        if self.df.empty or not required.issubset(self.df.columns):
+            return pd.DataFrame()
+
+        valid = self.df.dropna(subset=["Расстояние, м", "Глубина, %", "Глубина (история), %"]).copy()
+        if valid.empty:
+            return pd.DataFrame()
+
+        if "Характер особенности" in valid.columns:
+            corr_mask = valid["Характер особенности"].astype(str).str.lower().str.contains("коррозия", na=False)
+            if corr_mask.any():
+                valid = valid[corr_mask]
+
+        min_dist = float(valid["Расстояние, м"].min())
+        max_dist = float(valid["Расстояние, м"].max())
+
+        if max_dist <= min_dist:
+            return pd.DataFrame({
+                "x_start": [min_dist],
+                "x_end": [max_dist],
+                "dist_mid_km": [round(min_dist / 1000.0, 2)],
+                "dist_start_km": [round(min_dist / 1000.0, 1)],
+                "dist_end_km": [round(max_dist / 1000.0, 1)],
+                "hist_max": [float(valid["Глубина (история), %"].max())],
+                "pred_max": [float(valid["Глубина, %"].max())],
+            })
+
+        valid["_bin"] = pd.cut(valid["Расстояние, м"], bins=bins, include_lowest=True)
+
+        grouped = (
+            valid.groupby("_bin", observed=True)
+            .agg(
+                hist_max=("Глубина (история), %", "max"),
+                pred_max=("Глубина, %", "max"),
+            )
+            .reset_index()
+        )
+
+        grouped["x_start"] = grouped["_bin"].apply(lambda x: max(0.0, float(x.left)))
+        grouped["x_end"] = grouped["_bin"].apply(lambda x: float(x.right))
+        grouped["dist_start_km"] = grouped["x_start"].apply(lambda x: round(x / 1000.0, 1))
+        grouped["dist_end_km"] = grouped["x_end"].apply(lambda x: round(x / 1000.0, 1))
+        grouped["dist_mid_km"] = grouped["_bin"].apply(lambda x: round(max(0.0, float(x.mid)) / 1000.0, 2))
+
+        return grouped.drop(columns=["_bin"]).dropna().reset_index(drop=True)
+
     # Получает данные по конкретному диапазону расстояний
     def get_data_by_distance_range(self, x_start: float, x_end: float) -> pd.DataFrame:
         if self.df.empty or "Расстояние, м" not in self.df.columns:

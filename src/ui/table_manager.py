@@ -64,9 +64,10 @@ class TableManager(QObject):
         display = self.engine.get_table_data(mode=mode)
 
         if mode == 0:
+            hist_cols = [c for c in display.columns if str(c).startswith("Глубина (ист.")]
             expected_cols = [
                 "Номер трубы", "Расстояние, м", "Глубина, %",
-                "Глубина (история), %",
+                *hist_cols,
                 "Характер особенности", "Расположение", "Опасность",
             ]
             visible_cols_count = sum(1 for c in expected_cols if c in display.columns)
@@ -160,8 +161,16 @@ class TableManager(QObject):
 
         empty_table.setModel(proxy_model)
 
+        hist_cols = [c for c in display.columns if str(c).startswith("Глубина (ист.")]
+        expected_cols = [
+            "Номер трубы", "Расстояние, м", "Глубина, %",
+            *hist_cols,
+            "Характер особенности", "Расположение", "Опасность",
+        ]
+        visible_cols_count = sum(1 for c in expected_cols if c in display.columns)
+
         for i in range(len(display.columns)):
-            empty_table.setColumnHidden(i, i >= 6)
+            empty_table.setColumnHidden(i, i >= visible_cols_count)
 
         empty_table.resizeColumnsToContents()
         header = empty_table.horizontalHeader()

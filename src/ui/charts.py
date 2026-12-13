@@ -26,10 +26,13 @@ class ChartRenderer:
         self._ax_profile = None
         self._annot = None
         self._hover_point = None
-        self._hover_point = None
+        self._hover_line = None
+        self._bg_cache = None
+        self._last_hover_idx = None
 
         self.canvas_pie.mpl_connect('motion_notify_event', self._on_profile_hover)
         self.canvas_pie.mpl_connect('button_press_event', self._on_profile_click)
+        self.canvas_pie.mpl_connect('resize_event', lambda _e: setattr(self, '_bg_cache', None))
 
         self.fig_bar = Figure(figsize=(4, 3), dpi=100, constrained_layout=True)
         self.canvas_bar = FigureCanvas(self.fig_bar)
@@ -64,6 +67,24 @@ class ChartRenderer:
             if x_start is not None and x_end is not None and self.on_distance_clicked:
                 self.on_distance_clicked(x_start, x_end)
 
+    def _hide_hover_elements(self):
+        if self._last_hover_idx is None:
+            return
+        self._last_hover_idx = None
+        if self._annot:
+            self._annot.set_visible(False)
+        if self._hover_point:
+            self._hover_point.set_visible(False)
+        if self._hover_line:
+            self._hover_line.set_visible(False)
+
+        if self._bg_cache is not None:
+            self.canvas_pie.restore_region(self._bg_cache)
+            self.canvas_pie.blit(self.fig_pie.bbox)
+        else:
+            self.canvas_pie.draw_idle()
+
+
     def _on_profile_hover(self, event):
         if (
             self._profile_df.empty
@@ -72,13 +93,7 @@ class ChartRenderer:
             or event.inaxes != self._ax_profile
             or event.xdata is None
         ):
-            if self._annot and self._annot.get_visible():
-                self._annot.set_visible(False)
-                if self._hover_point:
-                    self._hover_point.set_visible(False)
-                if self._hover_line:
-                    self._hover_line.set_visible(False)
-                self.canvas_pie.draw_idle()
+            self._hide_hover_elements()
             return
 
         x_vals = self._profile_df["dist_mid_km"].to_numpy()
@@ -87,14 +102,16 @@ class ChartRenderer:
 
         x_span = max(float(x_vals.max() - x_vals.min()), 1.0)
         if abs(event.xdata - row["dist_mid_km"]) > x_span * 0.05:
-            if self._annot.get_visible():
-                self._annot.set_visible(False)
-                if self._hover_point:
-                    self._hover_point.set_visible(False)
-                if self._hover_line:
-                    self._hover_line.set_visible(False)
-                self.canvas_pie.draw_idle()
+            self._hide_hover_elements()
             return
+
+        if idx == self._last_hover_idx:
+            return
+        self._last_hover_idx = idx
+
+        if self._bg_cache is None:
+            self.canvas_pie.draw()
+            self._bg_cache = self.canvas_pie.copy_from_bbox(self.fig_pie.bbox)
 
         diff = row["pred_max"] - row["hist_max"]
         sign = "+" if diff >= 0 else ""
@@ -123,7 +140,13 @@ class ChartRenderer:
             ])
             self._hover_point.set_visible(True)
 
-        self.canvas_pie.draw_idle()
+        self.canvas_pie.restore_region(self._bg_cache)
+        if self._hover_line:
+            self._ax_profile.draw_artist(self._hover_line)
+        if self._hover_point:
+            self._ax_profile.draw_artist(self._hover_point)
+        self._ax_profile.draw_artist(self._annot)
+        self.canvas_pie.blit(self.fig_pie.bbox)
 
     def _on_profile_click(self, event):
         if (
@@ -167,13 +190,20 @@ class ChartRenderer:
 
             pred_label = f"Прогноз ({target_year})" if target_year else "Прогноз"
 
+            hist_cols = [str(c) for c in current_df.columns if str(c).startswith("Глубина (ист.")]
+            hist_label = "История"
+            if hist_cols:
+                digits = "".join(ch for ch in hist_cols[0] if ch.isdigit())
+                if digits:
+                    hist_label = f"История ({digits})"
+
             ax.plot(
                 x, y_pred, color="#FF7043", linewidth=1.8, marker="o", markersize=3.5, label=pred_label
             )
             ax.fill_between(x, y_hist, y_pred, color="#FF7043", alpha=0.18)
 
             ax.plot(
-                x, y_hist, color=Palette.ACCENT, linewidth=1.8, marker="o", markersize=3.5, label="История"
+                x, y_hist, color=Palette.ACCENT, linewidth=1.8, marker="o", markersize=3.5, label=hist_label
             )
             ax.fill_between(x, 0, y_hist, color=Palette.ACCENT, alpha=0.12)
             ax.set_xlabel("Расстояние вдоль трубы, км", fontsize=8)
@@ -189,6 +219,7 @@ class ChartRenderer:
 
             leg = ax.legend(
                 loc="upper right",
+                bbox_to_anchor=(0.94, 0.98),
                 frameon=True,
                 facecolor=Palette.PANEL_ALT,
                 edgecolor=Palette.BORDER,
@@ -197,8 +228,12 @@ class ChartRenderer:
             for text in leg.get_texts():
                 text.set_color(Palette.TEXT)
 
-            self._hover_line = ax.axvline(x[0], color="#FFFFFF", linestyle="--", linewidth=0.8, alpha=0.4, zorder=4, visible=False)
-            self._hover_point = ax.scatter([], [], color="#FFFFFF", s=35, zorder=5, visible=False)
+            self._hover_line = ax.axvline(
+                x[0], color="#FFFFFF", linestyle="--", linewidth=0.8, alpha=0.4, zorder=4, visible=False, animated=True
+            )
+            self._hover_point = ax.scatter(
+                [], [], color="#FFFFFF", s=35, zorder=5, visible=False, animated=True
+            )
             self._annot = ax.annotate(
                 "",
                 xy=(0, 0),
@@ -208,8 +243,11 @@ class ChartRenderer:
                 color=Palette.TEXT,
                 fontsize=8,
                 zorder=6,
+                animated=True,
             )
             self._annot.set_visible(False)
+            self._bg_cache = None
+            self._last_hover_idx = None
 
             fig.subplots_adjust(left=0.11, right=0.97, top=0.88, bottom=0.17)
         else:
@@ -219,7 +257,8 @@ class ChartRenderer:
         self._theme(ax, "Максимальная глубина коррозии по длине трубы")
 
     def redraw_all(self, engine, current_df: pd.DataFrame):
-        is_prediction = "Глубина (история), %" in current_df.columns
+        hist_cols = [c for c in current_df.columns if str(c).startswith("Глубина (ист.")]
+        is_prediction = len(hist_cols) > 0
 
         if is_prediction:
             self._draw_depth_profile(engine, current_df)
@@ -229,6 +268,8 @@ class ChartRenderer:
             self._annot = None
             self._hover_point = None
             self._hover_line = None
+            self._bg_cache = None
+            self._last_hover_idx = None
             self._draw_defect_types(engine)
 
         self._draw_danger_classes(engine)
@@ -253,7 +294,6 @@ class ChartRenderer:
         fig = self.fig_pie
         fig.clear()
 
-        # ВАЖНО: возвращаем ручную настройку холста, чтобы убрать отступ слева
         fig.set_size_inches(6, 3)
         ax = fig.add_subplot(111)
 
@@ -266,7 +306,6 @@ class ChartRenderer:
             else:
                 plot_data = data
 
-            # Возвращаем стандартный радиус (1.0), чтобы круг был крупным
             wedges, _, autotexts = ax.pie(
                 plot_data, labels=None, autopct="%1.0f%%",
                 startangle=140, radius=1.0,
@@ -281,7 +320,6 @@ class ChartRenderer:
                 wedge.set_picker(True)
                 wedge.custom_label = str(plot_data.index[i])
 
-            # Прижимаем легенду вплотную
             ax.legend(
                 wedges,
                 [str(x) for x in plot_data.index],
@@ -292,8 +330,6 @@ class ChartRenderer:
                 labelcolor=Palette.TEXT
             )
 
-            # ВРУЧНУЮ убираем отступ слева (left=0.0) и сверху/снизу
-            # right=0.75 оставляет место для легенды
             fig.subplots_adjust(left=0.0, right=0.75, top=0.9, bottom=0.05)
 
         else:

@@ -78,11 +78,12 @@ class AnalyticsEngine:
 
     # Возвращает профиль максимальной глубины (история vs прогноз) по длине трубопровода.
     def get_depth_profile_data(self, bins: int = 30) -> pd.DataFrame:
-        required = {"Расстояние, м", "Глубина, %", "Глубина (история), %"}
-        if self.df.empty or not required.issubset(self.df.columns):
+        hist_cols = [c for c in self.df.columns if str(c).startswith("Глубина (ист.")]
+        if self.df.empty or not hist_cols or not {"Расстояние, м", "Глубина, %"}.issubset(self.df.columns):
             return pd.DataFrame()
 
-        valid = self.df.dropna(subset=["Расстояние, м", "Глубина, %", "Глубина (история), %"]).copy()
+        hist_col = hist_cols[0]
+        valid = self.df.dropna(subset=["Расстояние, м", "Глубина, %", hist_col]).copy()
         if valid.empty:
             return pd.DataFrame()
 
@@ -101,7 +102,7 @@ class AnalyticsEngine:
                 "dist_mid_km": [round(min_dist / 1000.0, 2)],
                 "dist_start_km": [round(min_dist / 1000.0, 1)],
                 "dist_end_km": [round(max_dist / 1000.0, 1)],
-                "hist_max": [float(valid["Глубина (история), %"].max())],
+                "hist_max": [float(valid[hist_col].max())],
                 "pred_max": [float(valid["Глубина, %"].max())],
             })
 
@@ -110,7 +111,7 @@ class AnalyticsEngine:
         grouped = (
             valid.groupby("_bin", observed=True)
             .agg(
-                hist_max=("Глубина (история), %", "max"),
+                hist_max=(hist_col, "max"),
                 pred_max=("Глубина, %", "max"),
             )
             .reset_index()
@@ -140,11 +141,12 @@ class AnalyticsEngine:
 
         if mode == 0:
             display = self.df.sort_values(by="Глубина, %", ascending=False, na_position="last")
+            hist_cols = [c for c in display.columns if str(c).startswith("Глубина (ист.")]
             visible_cols = [
                 "Номер трубы",
                 "Расстояние, м",
                 "Глубина, %",
-                "Глубина (история), %",
+                *hist_cols,
                 "Характер особенности",
                 "Расположение",
                 "Опасность",

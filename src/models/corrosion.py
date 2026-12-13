@@ -126,7 +126,8 @@ class CorrosionSpeedModel:
         is_corr = self._corrosion_mask(latest_df, col_map["abbr"])
         dt_pred = target_year - latest_year
 
-        latest_df["Глубина (история), %"] = latest_df[col_map["depth"]]
+        hist_col_name = f"Глубина (ист. {latest_year}), %"
+        latest_df[hist_col_name] = latest_df[col_map["depth"]]
 
         pred_depth = latest_df[col_map["depth"]].copy()
         pred_depth.loc[is_corr] = (

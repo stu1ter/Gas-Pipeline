@@ -209,7 +209,7 @@ class PandasModel(QAbstractTableModel):
                     fg = QColor("#FFA726")
                 elif col == "Класс (c)" and pd.notna(val) and val > 0:
                     fg = QColor("#FFEB3B")
-                elif col == "Глубина (история), %" and pd.notna(val):
+                elif str(col).startswith("Глубина (ист.") and pd.notna(val):
                     fg = QColor("#4A90D9")
                 elif (
                     col == "Глубина, %"

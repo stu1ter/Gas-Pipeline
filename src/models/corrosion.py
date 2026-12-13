@@ -1,8 +1,10 @@
 import numpy as np
 import pandas as pd
 
+from .base import PredictionModel
 
-class CorrosionSpeedModel:
+
+class CorrosionSpeedModel(PredictionModel):
     ASPECT = 8
     SEC_SIZE = 10
     SIDE = 4

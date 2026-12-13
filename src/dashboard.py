@@ -356,7 +356,7 @@ class DashboardWindow(QMainWindow):
                 return
 
             try:
-                predicted_df = model.predict(self.full_df, region, year)
+                predicted_df = model.run(self.full_df, region, year)
             except Exception as e:
                 QMessageBox.warning(self, "Ошибка модели", str(e))
                 return

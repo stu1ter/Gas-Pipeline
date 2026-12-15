@@ -9,6 +9,8 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSplitter,
+    QStackedWidget,
+    QSizePolicy,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -16,8 +18,9 @@ from PyQt6.QtWidgets import (
 
 from analytics import AnalyticsEngine
 from models.base import PredictionModel
-from models.catboost import CatBoostCorrosionModel
 from models.corrosion import CorrosionSpeedModel
+from models.catboost_volume import CatBoostVolumePredictor
+from ui.catboost_figures import build_all_figures
 from ui.charts import ChartRenderer
 from ui.overlay import LoadingOverlay
 from ui.table_manager import TableManager
@@ -44,10 +47,13 @@ class DashboardWindow(QMainWindow):
 
         # Инициализация моделей
         self.models: dict[str, PredictionModel] = {
-            "victoria": CorrosionSpeedModel(),
-            "catboost": CatBoostCorrosionModel(),
+            "victoria": CorrosionSpeedModel()
         }
-        self._validation_cache: dict[tuple[str, str], pd.DataFrame] = {}
+        self.catboost_predictor = None
+        self.catboost_result = None
+        self.catboost_figures = None
+        self.catboost_tabs = None
+        self.catboost_region = "Основная труба (572-714 км)"
 
         self._is_updating = False
 
@@ -63,6 +69,15 @@ class DashboardWindow(QMainWindow):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(12)
         root.addWidget(self._build_filters())
+        self.model_note = QLabel()
+        self.model_note.setWordWrap(True)
+        self.model_note.setStyleSheet(
+            f"background: {Palette.PANEL_ALT}; color: {Palette.TEXT}; "
+            f"border-left: 4px solid {Palette.KPI_ORANGE}; border-radius: 4px; "
+            "padding: 7px 10px; font-size: 10px;"
+        )
+        self.model_note.hide()
+        root.addWidget(self.model_note)
         root.addLayout(self._build_kpi_row())
         root.addWidget(self._build_splitter(), stretch=1)
 
@@ -88,8 +103,8 @@ class DashboardWindow(QMainWindow):
         # 1. Комбобокс выбора модели
         self.combo_model, model_w = make_filter_field("Модель", 240)
         self.combo_model.addItem("Исторические данные", "history")
-        for key, model in self.models.items():
-            self.combo_model.addItem(model.name, key)
+        self.combo_model.addItem(self.models["victoria"].name, "victoria")
+        self.combo_model.addItem("CatBoost Алексея — объём коррозии", "catboost")
         self.combo_model.currentIndexChanged.connect(self._on_model_changed)
         main_lay.addWidget(model_w)
 
@@ -103,6 +118,7 @@ class DashboardWindow(QMainWindow):
 
         # Ограничиваем выпадающий список 5 видимыми элементами
         self.combo_year.setMaxVisibleItems(5)
+        self.combo_year.currentIndexChanged.connect(self._on_year_changed)
 
         main_lay.addWidget(year_w)
 
@@ -125,6 +141,7 @@ class DashboardWindow(QMainWindow):
         filters_row.addStretch()
 
         outer.addLayout(filters_row)
+
         outer.addLayout(self._build_apply_button())
 
         return panel
@@ -161,13 +178,18 @@ class DashboardWindow(QMainWindow):
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self._build_charts())
         splitter.addWidget(self._build_table())
-        splitter.setSizes([350, 400])
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([430, 340])
+        self.dashboard_splitter = splitter
         return splitter
 
     def _build_charts(self) -> QWidget:
-        w = QWidget()
-        w.setMinimumHeight(280)
-        lay = QHBoxLayout(w)
+        self.chart_stack = QStackedWidget()
+        self.chart_stack.setMinimumHeight(280)
+
+        standard = QWidget()
+        lay = QHBoxLayout(standard)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
 
@@ -176,11 +198,79 @@ class DashboardWindow(QMainWindow):
             on_class_clicked=self._on_chart_class_clicked,
             on_distance_clicked=self._on_chart_distance_clicked
         )
-
         for canvas in self.chart_renderer.get_canvases():
             lay.addWidget(canvas)
 
-        return w
+        self.chart_stack.addWidget(standard)
+        return self.chart_stack
+
+    def _build_catboost_dashboard_tabs(self):
+        """Показывает графики CatBoost в основном поле графиков, по одному крупному графику на вкладку."""
+        if self.catboost_tabs is not None:
+            return
+
+        self.catboost_figures = build_all_figures(self.catboost_result)
+        tabs = QTabWidget()
+        tabs.setStyleSheet(TAB_WIDGET_QSS)
+        tabs.setDocumentMode(True)
+        tabs.setMovable(False)
+        tabs.setMinimumHeight(420)
+        tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+        groups = [
+            ("История 2022–2025", [
+                ("Профиль 2022 и 2025", "00_historical_profile_2022_2025"),
+                ("Суммарные объёмы", "00_historical_totals_2022_2025"),
+            ]),
+            ("Прогноз 2028", [
+                ("Распределение труб", "01_pipe_distribution"),
+                ("Профиль прогноза", "02_forecast_2028"),
+                ("2025 против 2028", "03_compare_2025_vs_2028"),
+            ]),
+            ("Точность модели", [
+                ("Факт / прогноз и ошибки", "04_model_accuracy"),
+                ("Профиль по трассе", "05_pred_vs_actual_readable"),
+                ("Сравнение вдоль трассы", "06_pred_vs_actual_strips"),
+                ("Метрики по блокам", "08_validation_metrics"),
+            ]),
+            ("Признаки", [
+                ("Важность признаков", "07_feature_importance"),
+            ]),
+        ]
+
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
+        from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
+
+        for section_title, chart_specs in groups:
+            section_tabs = QTabWidget()
+            section_tabs.setStyleSheet(TAB_WIDGET_QSS)
+            section_tabs.setDocumentMode(True)
+            section_tabs.setMovable(False)
+
+            for chart_title, figure_key in chart_specs:
+                page = QWidget()
+                page.setStyleSheet(f"background: {Palette.BG};")
+                page_layout = QVBoxLayout(page)
+                page_layout.setContentsMargins(8, 8, 8, 8)
+                page_layout.setSpacing(6)
+
+                figure = self.catboost_figures[figure_key]
+                canvas = FigureCanvas(figure)
+                canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+                canvas.setMinimumSize(640, 390)
+                toolbar = NavigationToolbar2QT(canvas, page)
+                toolbar.setStyleSheet(
+                    f"QToolBar {{ background: {Palette.PANEL}; border: 1px solid {Palette.BORDER}; "
+                    f"spacing: 5px; }} QToolButton {{ color: {Palette.TEXT}; }}"
+                )
+                page_layout.addWidget(toolbar)
+                page_layout.addWidget(canvas, stretch=1)
+                section_tabs.addTab(page, chart_title)
+
+            tabs.addTab(section_tabs, section_title)
+
+        self.catboost_tabs = tabs
+        self.chart_stack.addWidget(tabs)
 
     def _build_table(self) -> QWidget:
         w = QWidget()
@@ -227,7 +317,9 @@ class DashboardWindow(QMainWindow):
         model_key = self.combo_model.currentData()
         current_region = self.combo_region.currentText()
 
-        if model_key == "history":
+        if model_key == "catboost":
+            regions = [self.catboost_region]
+        elif model_key == "history":
             regions = sorted(self.full_df["Регион"].dropna().unique())
         else:
             # Оставляем только регионы, у которых есть минимум 2 уникальных года
@@ -245,11 +337,18 @@ class DashboardWindow(QMainWindow):
             self.combo_region.setCurrentIndex(idx)
 
         self.combo_region.blockSignals(False)
+        self.combo_region.setEnabled(model_key != "catboost")
 
-    # При смене модели обновляем и участки, и года
+    # При смене модели обновляем фильтры и сразу пересчитываем основную страницу.
     def _on_model_changed(self):
         self._update_region_list()
         self._on_region_changed()
+        self.update_dashboard()
+
+    def _on_year_changed(self):
+        # Для CatBoost переключение 2022 / 2025 / 2028 сразу обновляет основную страницу.
+        if self.combo_model.currentData() == "catboost":
+            self.update_dashboard()
 
     # Обновляет список годов при смене региона или модели
     def _on_region_changed(self):
@@ -258,9 +357,32 @@ class DashboardWindow(QMainWindow):
             self.combo_year.clear()
             return
 
-        df_region = self.full_df.loc[self.full_df["Регион"] == region]
         model_key = self.combo_model.currentData()
+        if model_key == "catboost":
+            current_year = self.combo_year.currentText()
+            self.combo_year.blockSignals(True)
+            self.combo_year.clear()
+            self.combo_year.addItems(["2022", "2025", "2028"])
+            year_index = self.combo_year.findText(current_year)
+            self.combo_year.setCurrentIndex(year_index if year_index >= 0 else 2)
+            self.combo_year.blockSignals(False)
+            self.combo_year.setEnabled(True)
 
+            for combo in (self.combo_loc, self.combo_haz):
+                combo.blockSignals(True)
+                combo.clear()
+                combo.addItem("Все", "Все")
+                combo.blockSignals(False)
+                combo.setEnabled(False)
+                combo.setToolTip("Эти фильтры не применяются к агрегированному прогнозу CatBoost")
+            return
+
+        self.combo_year.setEnabled(True)
+        for combo in (self.combo_loc, self.combo_haz):
+            combo.setEnabled(True)
+            combo.setToolTip("")
+
+        df_region = self.full_df.loc[self.full_df["Регион"] == region]
         if model_key == "history":
             # Исторические годы
             years = sorted(
@@ -340,22 +462,23 @@ class DashboardWindow(QMainWindow):
         year = int(year_str)
         model_key = self.combo_model.currentData()
 
-        if "Расположение_аном" in self.full_df.columns and "Расположение" not in self.full_df.columns:
-            self.full_df = self.full_df.rename(columns={"Расположение_аном": "Расположение"})
+        if model_key == "catboost":
+            self._perform_catboost_update(year)
+            return
 
         filters = {
             "Расположение": self.combo_loc.currentData(),
             "Опасность": self.combo_haz.currentData(),
         }
 
-        val_df = None
-
         if model_key == "history":
             # Исторические данные
             df_geo = self.full_df[
                 (self.full_df["Регион"] == region) & (self.full_df["Год обследования"] == year)
             ]
-            filtered_df = AnalyticsEngine(df_geo).filter_data(filters)
+            self.engine = AnalyticsEngine(df_geo)
+            self.current_df = self.engine.filter_data(filters)
+            self.engine.df = self.current_df
         else:
             # Прогноз модели
             model = self.models.get(model_key)
@@ -369,26 +492,17 @@ class DashboardWindow(QMainWindow):
                 return
 
             if predicted_df.empty:
+                # По идее сюда мы больше не должны попадать благодаря фильтрации комбобоксов,
+                # но оставим проверку на всякий случай
                 QMessageBox.information(
                     self, "Модель",
                     "Недостаточно данных для прогноза."
                 )
                 return
 
-            filtered_df = AnalyticsEngine(predicted_df).filter_data(filters)
-
-            val_key = (model_key, region)
-            if val_key not in self._validation_cache:
-                validate_fn = getattr(model, "validate", None)
-                if callable(validate_fn):
-                    try:
-                        self._validation_cache[val_key] = validate_fn(self.full_df, region)
-                    except Exception:
-                        self._validation_cache[val_key] = pd.DataFrame()
-            val_df = self._validation_cache.get(val_key, pd.DataFrame())
-
-        self.current_df = filtered_df
-        self.engine = AnalyticsEngine(self.current_df)
+            self.engine = AnalyticsEngine(predicted_df)
+            self.current_df = self.engine.filter_data(filters)
+            self.engine.df = self.current_df
 
         # Очищаем старые кастомные вкладки
         while self.table_tabs.count() > 2:
@@ -396,12 +510,122 @@ class DashboardWindow(QMainWindow):
         self.table_manager.custom_tables.clear()
         self.table_tabs.setCurrentIndex(0)
 
-        # Обновляем интерфейс
+        # Обновляем стандартный режим дашборда.
+        if hasattr(self, "dashboard_splitter"):
+            self.dashboard_splitter.setSizes([430, 340])
+        self.chart_stack.setCurrentIndex(0)
+        self.model_note.hide()
+        self._set_standard_kpi_titles()
         self._refresh_kpi()
-        self.chart_renderer.redraw_all(self.engine, self.current_df, val_df=val_df)
+        self.chart_renderer.redraw_all(self.engine, self.current_df)
         self.table_manager.update_tables(self.engine)
 
+    def _perform_catboost_update(self, selected_year: int = 2028):
+        """Показывает фактические данные 2022/2025 или прогноз 2028 в основном дашборде."""
+        try:
+            if self.catboost_result is None:
+                self.catboost_predictor = CatBoostVolumePredictor()
+                self.catboost_result = self.catboost_predictor.run()
+                self._build_catboost_dashboard_tabs()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "CatBoost Алексея", str(exc))
+            return
+
+        result = self.catboost_result
+        if hasattr(self, "dashboard_splitter"):
+            self.dashboard_splitter.setSizes([560, 270])
+        history = result.history.copy()
+        metrics = result.metrics
+        self.engine = None
+
+        # Категория графиков автоматически соответствует выбранному году.
+        if selected_year in (2022, 2025):
+            self.current_df = history
+            self.chart_stack.setCurrentWidget(self.catboost_tabs)
+            self.catboost_tabs.setCurrentIndex(0)
+
+            volume_col = f"Объём {selected_year}, м³"
+            anomaly_col = f"Аномалий {selected_year}, шт"
+            depth_col = f"Макс. глубина {selected_year}, %"
+            self.kpi_total.set_title("Труб в выборке")
+            self.kpi_total.set_value(f"{len(history):,}".replace(",", " "))
+            self.kpi_replacement.set_title(f"Аномалий {selected_year}")
+            self.kpi_replacement.set_value(f"{int(history[anomaly_col].sum()):,}".replace(",", " "))
+            self.kpi_max.set_title(f"Суммарный объём {selected_year}, м³")
+            self.kpi_max.set_value(f"{history[volume_col].sum():.3e}")
+            self.kpi_unique.set_title(f"Макс. глубина {selected_year}")
+            self.kpi_unique.set_value(f"{history[depth_col].max():.1f}%")
+
+            self.model_note.setText(
+                "Фактические данные Алексея по участку 572–714 км. "
+                "Сравниваются два прогона ВТД: 2022 и 2025 годы. "
+                "Модель CatBoost обучалась на признаках 2022 года для прогноза суммарного объёма коррозии 2025 года. "
+                "В таблице показаны агрегированные показатели по каждой трубе."
+            )
+            self.model_note.show()
+
+            if selected_year == 2022:
+                display = history[[
+                    "Номер трубы", "Расстояние, м", "Аномалий 2022, шт",
+                    "Макс. глубина 2022, %", "Объём 2022, м³",
+                ]].copy()
+            else:
+                display = history[[
+                    "Номер трубы", "Расстояние, м", "Аномалий 2022, шт", "Объём 2022, м³",
+                    "Аномалий 2025, шт", "Макс. глубина 2025, %", "Объём 2025, м³",
+                    "Изменение объёма 2022–2025, м³", "Изменение объёма 2022–2025, %",
+                ]].copy()
+            self.table_manager.update_forecast_tables(
+                display, result.feature_importance,
+                first_title=f"Фактические данные {selected_year}",
+                second_title="Важность признаков модели",
+            )
+
+        else:
+            forecast = result.forecast.copy()
+            self.current_df = forecast
+            self.chart_stack.setCurrentWidget(self.catboost_tabs)
+            self.catboost_tabs.setCurrentIndex(1)
+
+            self.kpi_total.set_title("Труб в прогнозе")
+            self.kpi_total.set_value(f"{metrics['pipe_count']:,}".replace(",", " "))
+            self.kpi_replacement.set_title("Отрицательных прогнозов")
+            self.kpi_replacement.set_value(metrics["negative_predictions"])
+            self.kpi_max.set_title("Суммарный объём 2028, м³")
+            self.kpi_max.set_value(f"{metrics['sum_forecast_2028_m3_raw']:.3e}")
+            self.kpi_unique.set_title("Изменение к 2025 году")
+            change = metrics.get("sum_change_pct_raw")
+            self.kpi_unique.set_value("н/д" if change is None else f"{change:+.2f}%")
+
+            self.model_note.setText(
+                "CatBoost Алексея: модель обучалась на признаках ВТД 2022 года для прогноза объёма 2025 года. "
+                "Для сценария 2028 года в ту же модель подаются признаки ВТД 2025 года. "
+                "Прогноз сформирован на уровне трубы для участка 572–714 км. "
+                "В OOF-проверке простой ориентир «объём 2025 = объём 2022» оказался точнее CatBoost "
+                "по MAE и RMSE; поэтому прогноз 2028 года следует считать сценарным."
+            )
+            self.model_note.show()
+
+            self.table_manager.update_forecast_tables(
+                forecast, result.feature_importance,
+                first_title="Прогноз по трубам на 2028",
+                second_title="Важность признаков модели",
+            )
+
+        # Оставляем таблицы в штатных вкладках основного дашборда.
+        while self.table_tabs.count() > 2:
+            self.table_tabs.removeTab(2)
+        self.table_manager.custom_tables.clear()
+        self.table_tabs.setCurrentIndex(0)
+
+    def _set_standard_kpi_titles(self):
+        self.kpi_total.set_title("Всего дефектов")
+        self.kpi_replacement.set_title("Требуют замены")
+        self.kpi_max.set_title("Макс. глубина")
+        self.kpi_unique.set_title("Уникальных типов")
+
     def _refresh_kpi(self):
+        self._set_standard_kpi_titles()
         k = self.engine.get_kpis()
         self.kpi_total.set_value(k["total"])
         self.kpi_replacement.set_value(k["pipes_replacement"])

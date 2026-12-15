@@ -1,4 +1,7 @@
-data/
 __pycache__/
+*.pyc
 venv/
 .venv/
+data/НаборАномалий.csv
+outputs/catboost/
+data/catboost/predictions_2028_alexey_reference.csv

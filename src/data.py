@@ -164,13 +164,8 @@ class PandasModel(QAbstractTableModel):
             if col == "Год обследования":
                 return str(int(float(val)))
 
-            # Объёмы CatBoost малы по абсолютной величине; научная нотация
-            # не позволяет округлить их до визуального нуля в общей таблице.
-            if "м³" in str(col):
-                return f"{float(val):.5e}"
-
-            if col.endswith(", %") or col == "Глубина, %":
-                return f"{float(val):.2f}"
+            if col == "Глубина, %":
+                return f"{val:.1f}"
 
             if float(val).is_integer():
                 return str(int(float(val)))

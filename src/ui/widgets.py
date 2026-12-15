@@ -34,20 +34,17 @@ class KpiCard(QFrame):
         self._value = QLabel("0")
         self._value.setStyleSheet(f"font-size: 22px; font-weight: 600; color: {accent};")
 
-        self._title = QLabel(title)
-        self._title.setStyleSheet(
+        title_lbl = QLabel(title)
+        title_lbl.setStyleSheet(
             f"font-size: 11px; color: {Palette.TEXT_DIM}; "
             "text-transform: uppercase; letter-spacing: 0.5px;"
         )
 
         layout.addWidget(self._value)
-        layout.addWidget(self._title)
+        layout.addWidget(title_lbl)
 
     def set_value(self, value):
         self._value.setText(str(value))
-
-    def set_title(self, title: str):
-        self._title.setText(str(title))
 
 # Собирает пару подпись + комбо-бокс
 def make_filter_field(label: str, width: int) -> tuple[QComboBox, QWidget]:

@@ -155,21 +155,30 @@ class PandasModel(QAbstractTableModel):
 
     # Форматирует значение для отображения в таблице
     @staticmethod
+    @staticmethod
     def _format_value(col, val):
         if pd.isna(val):
             return ""
 
         if isinstance(val, Real) and not isinstance(val, bool):
-            if col == "Год обследования":
-                return str(int(float(val)))
+            number = float(val)
 
-            if col == "Глубина, %":
-                return f"{val:.1f}"
+            if col in ("??? ????????????", "????? ?????"):
+                return str(int(number))
 
-            if float(val).is_integer():
-                return str(int(float(val)))
+            if col == "???????, %":
+                return f"{number:.1f}".replace(".", ",")
 
-            return f"{val:.2f}"
+            if col == "??????????, ?":
+                return f"{number:,.1f}".replace(",", " ").replace(".", ",")
+
+            if "%" in str(col):
+                return f"{number:+,.2f}".replace(",", " ").replace(".", ",")
+
+            if number.is_integer():
+                return f"{int(number):,}".replace(",", " ")
+
+            return f"{number:,.2f}".replace(",", " ").replace(".", ",")
 
         return str(val)
 

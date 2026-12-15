@@ -137,6 +137,65 @@ class TableManager(QObject):
             self.detail_card.set_data(data)
 
     # Создает новую вкладку с отфильтрованными данными
+
+    def update_forecast_tables(
+        self,
+        forecast,
+        feature_importance,
+        first_title="??????? ?? ?????? ?? 2028",
+        second_title="???????? ????????? ??????",
+    ):
+        """?????????? ??????? ? ???????? ????????? ? ???? ??????? ????????."""
+        self.engine = None
+
+        def set_table(table, dataframe, proxy_attr, source_attr):
+            display = dataframe.copy()
+
+            table.setSortingEnabled(False)
+            table.setSelectionBehavior(table.SelectionBehavior.SelectRows)
+            table.setSelectionMode(table.SelectionMode.SingleSelection)
+            table.setEditTriggers(table.EditTrigger.NoEditTriggers)
+            table.setAlternatingRowColors(True)
+            table.setWordWrap(False)
+
+            source_model = PandasModel(display)
+
+            if display.empty:
+                table.setModel(source_model)
+                setattr(self, proxy_attr, None)
+                setattr(self, source_attr, source_model)
+                return
+
+            proxy_model = QSortFilterProxyModel(self.tabs)
+            proxy_model.setSourceModel(source_model)
+            proxy_model.setSortRole(Qt.ItemDataRole.UserRole)
+
+            table.setModel(proxy_model)
+            table.setSortingEnabled(True)
+
+            setattr(self, proxy_attr, proxy_model)
+            setattr(self, source_attr, source_model)
+
+            for i in range(len(display.columns)):
+                table.setColumnHidden(i, False)
+
+            table.resizeColumnsToContents()
+            header = table.horizontalHeader()
+            if header:
+                header.setStretchLastSection(False)
+                header.setSectionResizeMode(header.ResizeMode.Stretch)
+
+            if proxy_model.rowCount() > 0:
+                table.selectRow(0)
+
+        self.tabs.setTabText(0, first_title)
+        self.tabs.setTabText(1, second_title)
+
+        set_table(self.table_all, forecast, "proxy_all", "source_all")
+        set_table(self.table_summary, feature_importance, "proxy_summary", "source_summary")
+
+        self.detail_card.clear()
+
     def create_filtered_tab(self, tab_name: str, filtered_df, engine: AnalyticsEngine = None):
         for i in range(self.tabs.count()):
             if self.tabs.tabText(i) == tab_name:

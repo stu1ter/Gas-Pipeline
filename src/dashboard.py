@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 
 from analytics import AnalyticsEngine
 from models.base import PredictionModel
+from models.catboost import CatBoostCorrosionModel
 from models.corrosion import CorrosionSpeedModel
 from ui.charts import ChartRenderer
 from ui.overlay import LoadingOverlay
@@ -43,7 +44,8 @@ class DashboardWindow(QMainWindow):
 
         # Инициализация моделей
         self.models: dict[str, PredictionModel] = {
-            "victoria": CorrosionSpeedModel()
+            "victoria": CorrosionSpeedModel(),
+            "catboost": CatBoostCorrosionModel(),
         }
         self._validation_cache: dict[tuple[str, str], pd.DataFrame] = {}
 
@@ -86,7 +88,8 @@ class DashboardWindow(QMainWindow):
         # 1. Комбобокс выбора модели
         self.combo_model, model_w = make_filter_field("Модель", 240)
         self.combo_model.addItem("Исторические данные", "history")
-        self.combo_model.addItem(self.models["victoria"].name, "victoria")
+        for key, model in self.models.items():
+            self.combo_model.addItem(model.name, key)
         self.combo_model.currentIndexChanged.connect(self._on_model_changed)
         main_lay.addWidget(model_w)
 
@@ -349,9 +352,7 @@ class DashboardWindow(QMainWindow):
             df_geo = self.full_df[
                 (self.full_df["Регион"] == region) & (self.full_df["Год обследования"] == year)
             ]
-            self.engine = AnalyticsEngine(df_geo)
-            self.current_df = self.engine.filter_data(filters)
-            self.engine.df = self.current_df
+            filtered_df = AnalyticsEngine(df_geo).filter_data(filters)
         else:
             # Прогноз модели
             model = self.models.get(model_key)
@@ -371,9 +372,7 @@ class DashboardWindow(QMainWindow):
                 )
                 return
 
-            self.engine = AnalyticsEngine(predicted_df)
-            self.current_df = self.engine.filter_data(filters)
-            self.engine.df = self.current_df
+            filtered_df = AnalyticsEngine(predicted_df).filter_data(filters)
 
             val_key = (model_key, region)
             if val_key not in self._validation_cache:
@@ -384,6 +383,9 @@ class DashboardWindow(QMainWindow):
                     except Exception:
                         self._validation_cache[val_key] = pd.DataFrame()
             val_df = self._validation_cache.get(val_key, pd.DataFrame())
+
+        self.current_df = filtered_df
+        self.engine = AnalyticsEngine(self.current_df)
 
         # Очищаем старые кастомные вкладки
         while self.table_tabs.count() > 2:

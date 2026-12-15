@@ -11,8 +11,8 @@ cd Gas-Pipeline
 
 **Windows (PowerShell / CMD):**
 ```bash
-python -m venv venv
-venv\Scripts\activate
+py -3.14 -m venv .venv
+.\.venv\Scripts\Activate.ps1
 ```
 
 **GNU/Linux / macOS:**
@@ -25,6 +25,12 @@ source venv/bin/activate
 
 ```bash
 pip install -r requirements.txt
+```
+
+### 3. Запуск приложения
+
+```bash
+python src/main.py
 ```
 
 ## Подготовка данных

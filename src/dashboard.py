@@ -340,6 +340,9 @@ class DashboardWindow(QMainWindow):
         year = int(year_str)
         model_key = self.combo_model.currentData()
 
+        if "Расположение_аном" in self.full_df.columns and "Расположение" not in self.full_df.columns:
+            self.full_df = self.full_df.rename(columns={"Расположение_аном": "Расположение"})
+
         filters = {
             "Расположение": self.combo_loc.currentData(),
             "Опасность": self.combo_haz.currentData(),

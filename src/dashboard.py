@@ -18,7 +18,6 @@ from analytics import AnalyticsEngine
 from models.base import PredictionModel
 from models.corrosion import CorrosionSpeedModel
 from ui.charts import ChartRenderer
-from ui.catboost_view import CatBoostDialog
 from ui.overlay import LoadingOverlay
 from ui.table_manager import TableManager
 from ui.theme import (
@@ -46,6 +45,7 @@ class DashboardWindow(QMainWindow):
         self.models: dict[str, PredictionModel] = {
             "victoria": CorrosionSpeedModel()
         }
+        self._validation_cache: dict[tuple[str, str], pd.DataFrame] = {}
 
         self._is_updating = False
 
@@ -126,10 +126,9 @@ class DashboardWindow(QMainWindow):
 
         return panel
 
-    def _build_apply_button(self) -> QHBoxLayout:
-        actions = QHBoxLayout()
-        actions.setContentsMargins(0, 16, 0, 0)
-        actions.setSpacing(10)
+    def _build_apply_button(self) -> QVBoxLayout:
+        btn_box = QVBoxLayout()
+        btn_box.setContentsMargins(0, 16, 0, 0)
 
         self.btn_apply = QPushButton("Применить фильтры")
         self.btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -137,18 +136,11 @@ class DashboardWindow(QMainWindow):
         self.btn_apply.setMaximumWidth(200)
         self.btn_apply.setStyleSheet(APPLY_BUTTON_QSS)
         self.btn_apply.clicked.connect(self.update_dashboard)
-        actions.addWidget(self.btn_apply)
 
-        self.btn_catboost = QPushButton("CatBoost Алексея — прогноз 2028")
-        self.btn_catboost.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_catboost.setFixedHeight(34)
-        self.btn_catboost.setMaximumWidth(270)
-        self.btn_catboost.setToolTip("Открыть прогноз суммарного объёма коррозии по сохранённой модели CatBoost")
-        self.btn_catboost.setStyleSheet(APPLY_BUTTON_QSS)
-        self.btn_catboost.clicked.connect(self._open_catboost)
-        actions.addWidget(self.btn_catboost)
-        actions.addStretch()
-        return actions
+        btn_box.addWidget(self.btn_apply)
+        btn_box.addStretch()
+
+        return btn_box
 
     def _build_kpi_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -350,6 +342,8 @@ class DashboardWindow(QMainWindow):
             "Опасность": self.combo_haz.currentData(),
         }
 
+        val_df = None
+
         if model_key == "history":
             # Исторические данные
             df_geo = self.full_df[
@@ -371,8 +365,6 @@ class DashboardWindow(QMainWindow):
                 return
 
             if predicted_df.empty:
-                # По идее сюда мы больше не должны попадать благодаря фильтрации комбобоксов,
-                # но оставим проверку на всякий случай
                 QMessageBox.information(
                     self, "Модель",
                     "Недостаточно данных для прогноза."
@@ -383,6 +375,16 @@ class DashboardWindow(QMainWindow):
             self.current_df = self.engine.filter_data(filters)
             self.engine.df = self.current_df
 
+            val_key = (model_key, region)
+            if val_key not in self._validation_cache:
+                validate_fn = getattr(model, "validate", None)
+                if callable(validate_fn):
+                    try:
+                        self._validation_cache[val_key] = validate_fn(self.full_df, region)
+                    except Exception:
+                        self._validation_cache[val_key] = pd.DataFrame()
+            val_df = self._validation_cache.get(val_key, pd.DataFrame())
+
         # Очищаем старые кастомные вкладки
         while self.table_tabs.count() > 2:
             self.table_tabs.removeTab(2)
@@ -391,15 +393,8 @@ class DashboardWindow(QMainWindow):
 
         # Обновляем интерфейс
         self._refresh_kpi()
-        self.chart_renderer.redraw_all(self.engine, self.current_df)
+        self.chart_renderer.redraw_all(self.engine, self.current_df, val_df=val_df)
         self.table_manager.update_tables(self.engine)
-
-    def _open_catboost(self):
-        try:
-            dialog = CatBoostDialog(self)
-            dialog.exec()
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "CatBoost Алексея", str(exc))
 
     def _refresh_kpi(self):
         k = self.engine.get_kpis()

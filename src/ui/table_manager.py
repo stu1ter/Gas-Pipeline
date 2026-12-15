@@ -1,3 +1,4 @@
+import pandas as pd
 from PyQt6.QtCore import QObject, QSortFilterProxyModel, Qt
 from PyQt6.QtWidgets import QTabBar, QTabWidget, QVBoxLayout, QWidget
 
@@ -53,8 +54,62 @@ class TableManager(QObject):
     # Обновляет данные во всех базовых таблицах
     def update_tables(self, engine: AnalyticsEngine):
         self.engine = engine
+        self.tabs.setTabText(0, "Все аномалии")
+        self.tabs.setTabText(1, "Сводка по трубам")
         self._setup_base_table(0, self.table_all, 'proxy_all', 'source_all')
         self._setup_base_table(1, self.table_summary, 'proxy_summary', 'source_summary')
+
+    def update_forecast_tables(
+        self, forecast: pd.DataFrame, feature_importance: pd.DataFrame,
+        first_title: str = "Прогноз по трубам",
+        second_title: str = "Важность признаков",
+    ):
+        """Use the dashboard's existing table tabs for CatBoost results."""
+        self.engine = None
+        self.tabs.setTabText(0, first_title)
+        self.tabs.setTabText(1, second_title)
+        self._set_direct_table(
+            self.table_all, forecast, 'proxy_all', 'source_all', mode=0
+        )
+        self._set_direct_table(
+            self.table_summary, feature_importance, 'proxy_summary', 'source_summary', mode=1
+        )
+        self.detail_card.clear()
+
+    def _set_direct_table(self, table, display: pd.DataFrame, proxy_attr: str,
+                          source_attr: str, mode: int):
+        display = display.reset_index(drop=True).copy()
+        source_model = PandasModel(display)
+        proxy_model = QSortFilterProxyModel(self.tabs)
+        proxy_model.setSourceModel(source_model)
+        proxy_model.setSortRole(Qt.ItemDataRole.UserRole)
+        table.setModel(proxy_model)
+        setattr(self, proxy_attr, proxy_model)
+        setattr(self, source_attr, source_model)
+
+        for column in range(len(display.columns)):
+            table.setColumnHidden(column, False)
+        table.resizeColumnsToContents()
+        header = table.horizontalHeader()
+        if header:
+            header.setStretchLastSection(True)
+            header.setSectionResizeMode(header.ResizeMode.Interactive)
+
+        selection = table.selectionModel()
+        if selection is not None:
+            try:
+                selection.selectionChanged.disconnect()
+            except TypeError:
+                pass
+            selection.selectionChanged.connect(
+                lambda selected, deselected, p=proxy_model, m=mode:
+                    self._on_row_selected(selected, p, m)
+            )
+
+        if proxy_model.rowCount() > 0:
+            table.selectRow(0)
+        else:
+            self.detail_card.clear()
 
     # Настраивает конкретную базовую таблицу
     def _setup_base_table(self, mode: int, table: DataTable, proxy_attr: str, source_attr: str):

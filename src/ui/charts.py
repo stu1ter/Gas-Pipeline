@@ -256,7 +256,7 @@ class ChartRenderer:
 
         self._theme(ax, "Максимальная глубина коррозии по длине трубы")
 
-    def redraw_all(self, engine, current_df: pd.DataFrame):
+    def redraw_all(self, engine, current_df: pd.DataFrame, val_df: pd.DataFrame | None = None):
         hist_cols = [c for c in current_df.columns if str(c).startswith("Глубина (ист.")]
         is_prediction = len(hist_cols) > 0
 
@@ -273,7 +273,11 @@ class ChartRenderer:
             self._draw_defect_types(engine)
 
         self._draw_danger_classes(engine)
-        self._draw_distance_concentration(engine)
+
+        if is_prediction and val_df is not None:
+            self._draw_model_accuracy(val_df)
+        else:
+            self._draw_distance_concentration(engine)
 
         # Просто перерисовываем холсты, tight_layout уже применен внутри методов
         self.canvas_pie.draw_idle()
@@ -283,7 +287,7 @@ class ChartRenderer:
     def _theme(self, ax, title):
         ax.set_facecolor(self.DARK_BG)
         ax.figure.patch.set_facecolor(self.DARK_BG)
-        ax.set_title(title, fontsize=10, fontweight="bold", color=Palette.TEXT)
+        ax.set_title(title, fontsize=10, fontweight="bold",fontfamily="Segoe UI", color=Palette.TEXT, pad=8)
         ax.tick_params(colors=Palette.TEXT_DIM, labelsize=8)
         ax.xaxis.label.set_color(Palette.TEXT_DIM)
         ax.yaxis.label.set_color(Palette.TEXT_DIM)
@@ -418,3 +422,47 @@ class ChartRenderer:
                     color=Palette.TEXT_DIM)
 
         self._theme(ax, "Концентрация по расстоянию")
+
+    def _draw_model_accuracy(self, val_df: pd.DataFrame):
+        fig = self.fig_top
+        fig.clear()
+        ax = fig.add_subplot(111)
+
+        if not val_df.empty:
+            x = np.arange(1, len(val_df) + 1)
+            y_fact = val_df["fact_pct"].to_numpy()
+            y_pred = val_df["pred_pct"].to_numpy()
+            mae = float(val_df["abs_err"].mean())
+            latest_year = int(val_df["latest_year"].iloc[0])
+
+            ax.plot(
+                x, y_fact, color=Palette.ACCENT, linewidth=1.6, marker="o", markersize=3, label=f"Факт ({latest_year})"
+            )
+            ax.plot(
+                x, y_pred, color="#FF7043", linewidth=1.6, linestyle="--", marker="s", markersize=3, label="Прогноз"
+            )
+
+            ax.set_xlabel("Тестовые трубы (каждая 5-я)", fontsize=8)
+            ax.set_ylabel("Макс. глубина, %", fontsize=8)
+
+            ax.spines['top'].set_visible(False)
+            ax.spines['right'].set_visible(False)
+            ax.grid(True, linestyle="--", alpha=0.15, color=Palette.TEXT)
+            ax.set_axisbelow(True)
+
+            leg = ax.legend(
+                loc="upper right",
+                frameon=True,
+                facecolor=Palette.PANEL_ALT,
+                edgecolor=Palette.BORDER,
+                fontsize=7.5,
+            )
+            for text in leg.get_texts():
+                text.set_color(Palette.TEXT)
+
+            title = "Точность модели"
+        else:
+            ax.text(0.5, 0.5, "Недостаточно данных для теста", ha="center", va="center", color=Palette.TEXT_DIM)
+            title = "Точность модели (тест 20%)"
+
+        self._theme(ax, title)

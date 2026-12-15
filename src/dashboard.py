@@ -45,6 +45,7 @@ class DashboardWindow(QMainWindow):
         self.models: dict[str, PredictionModel] = {
             "victoria": CorrosionSpeedModel()
         }
+        self._validation_cache: dict[tuple[str, str], pd.DataFrame] = {}
 
         self._is_updating = False
 
@@ -341,6 +342,8 @@ class DashboardWindow(QMainWindow):
             "Опасность": self.combo_haz.currentData(),
         }
 
+        val_df = None
+
         if model_key == "history":
             # Исторические данные
             df_geo = self.full_df[
@@ -362,8 +365,6 @@ class DashboardWindow(QMainWindow):
                 return
 
             if predicted_df.empty:
-                # По идее сюда мы больше не должны попадать благодаря фильтрации комбобоксов,
-                # но оставим проверку на всякий случай
                 QMessageBox.information(
                     self, "Модель",
                     "Недостаточно данных для прогноза."
@@ -374,6 +375,16 @@ class DashboardWindow(QMainWindow):
             self.current_df = self.engine.filter_data(filters)
             self.engine.df = self.current_df
 
+            val_key = (model_key, region)
+            if val_key not in self._validation_cache:
+                validate_fn = getattr(model, "validate", None)
+                if callable(validate_fn):
+                    try:
+                        self._validation_cache[val_key] = validate_fn(self.full_df, region)
+                    except Exception:
+                        self._validation_cache[val_key] = pd.DataFrame()
+            val_df = self._validation_cache.get(val_key, pd.DataFrame())
+
         # Очищаем старые кастомные вкладки
         while self.table_tabs.count() > 2:
             self.table_tabs.removeTab(2)
@@ -382,7 +393,7 @@ class DashboardWindow(QMainWindow):
 
         # Обновляем интерфейс
         self._refresh_kpi()
-        self.chart_renderer.redraw_all(self.engine, self.current_df)
+        self.chart_renderer.redraw_all(self.engine, self.current_df, val_df=val_df)
         self.table_manager.update_tables(self.engine)
 
     def _refresh_kpi(self):

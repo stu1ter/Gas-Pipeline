@@ -23,7 +23,7 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon_path)))
 
     # csv_path = Path(__file__).parent.parent / "data" / "ВсеДанныеАномалий.csv"
-    csv_path = Path(__file__).parent.parent / "data" / "НаборАномалий.csv"
+    csv_path = Path(__file__).resolve().parent.parent / "data" / "anomaly_data.csv"
 
     # Загрузка данных
     try:

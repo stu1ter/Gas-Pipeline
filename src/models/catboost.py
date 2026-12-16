@@ -14,6 +14,9 @@ class CatBoostCorrosionModel(PredictionModel):
     # Исходный шаг модели Алексея: переход 2022 -> 2025 (3 года)
     MODEL_HORIZON_YEARS: float = 3.0
 
+    REGION_NAME = "Основная труба (572-714 км)"
+    AVAILABLE_YEARS = [2022, 2025, 2028]
+
     # Маппинг агрегированных признаков последнего года в имена признаков модели
     FEATURE_RENAME: dict[str, str] = {
         "volume_latest": "volume_2022",
@@ -295,58 +298,41 @@ class CatBoostCorrosionModel(PredictionModel):
         self._predict_cache[cache_key] = latest_df.copy()
         return latest_df
 
-def validate(self, df: pd.DataFrame, region: str) -> pd.DataFrame:
-        col_map = self._resolve_columns(df)
-        if col_map is None:
+    @staticmethod
+    def _calc_metrics(y_true: pd.Series, y_pred: pd.Series) -> dict:
+        y = pd.to_numeric(y_true, errors="coerce").to_numpy(dtype=float)
+        p = pd.to_numeric(y_pred, errors="coerce").to_numpy(dtype=float)
+        valid = np.isfinite(y) & np.isfinite(p)
+        y, p = y[valid], p[valid]
+        if not len(y):
+            return {"n": 0, "mae": np.nan, "rmse": np.nan, "r2": np.nan}
+        mae = float(np.mean(np.abs(y - p)))
+        rmse = float(np.sqrt(np.mean((y - p) ** 2)))
+        denom = float(np.sum((y - y.mean()) ** 2))
+        r2 = float(1 - np.sum((y - p) ** 2) / denom) if denom > 0 else np.nan
+        return {"n": int(len(y)), "mae": mae, "rmse": rmse, "r2": r2}
+
+    def validate(self, df: pd.DataFrame, region: str) -> pd.DataFrame:
+        _ = df
+        self.last_validation_metrics = None
+        if region != self.REGION_NAME:
             return pd.DataFrame()
 
-        reg_df = df[df[col_map["region"]] == region]
-        if reg_df.empty:
+        kfold = self._load_kfold()
+        required = {"volume_2022", "volume_2025", "volume_2025_pred"}
+        if kfold.empty or not required.issubset(kfold.columns):
             return pd.DataFrame()
 
-        years_num = self._to_numeric(reg_df[col_map["year"]])
-        valid_years = sorted({int(y) for y in years_num.dropna().unique()})
-        if not valid_years:
+        ordered = kfold.sort_values("distance_m").reset_index(drop=True).copy() if "distance_m" in kfold.columns else kfold.copy()
+        self.last_validation_metrics = {
+            "catboost_oof": self._calc_metrics(ordered["volume_2025"], ordered["volume_2025_pred"]),
+            "baseline_2022_oof": self._calc_metrics(ordered["volume_2025"], ordered["volume_2022"]),
+        }
+        return ordered
+
+    def _load_kfold(self) -> pd.DataFrame:
+        project_root = Path(__file__).resolve().parents[2]
+        kfold_path = project_root / "data" / "catboost" / "predictions_kfold.csv"
+        if not kfold_path.exists():
             return pd.DataFrame()
-
-        latest_year = max(valid_years)
-        latest_df = reg_df.loc[years_num == latest_year].copy()
-        if latest_df.empty:
-            return pd.DataFrame()
-
-        target_year = latest_year + int(round(self.MODEL_HORIZON_YEARS))
-        pipe_feats, scale_by_pipe = self._predict_pipe_scales(
-            latest_df, col_map, target_year, latest_year
-        )
-        if pipe_feats.empty:
-            return pd.DataFrame()
-
-        fact_all = pd.to_numeric(pipe_feats["max_depth_2022"], errors="coerce").fillna(0.0)
-        scales_all = (
-            pipe_feats["_pipe_key"]
-            .map(scale_by_pipe)
-            .fillna(1.0)
-            .to_numpy(dtype=float)
-        )
-        pred_all = np.clip(fact_all.to_numpy(dtype=float) * scales_all, 0.0, 100.0)
-
-        active_mask = (fact_all.to_numpy(dtype=float) > 0.0) | (pred_all > 0.0)
-        fact_active = fact_all.to_numpy(dtype=float)[active_mask]
-        pred_active = pred_all[active_mask]
-
-        if len(fact_active) == 0:
-            return pd.DataFrame()
-
-        step = max(1, len(fact_active) // 25)
-        fact_pct = fact_active[::step]
-        pred_pct = pred_active[::step]
-        abs_err = np.abs(pred_pct - fact_pct)
-
-        return pd.DataFrame(
-            {
-                "fact_pct": fact_pct,
-                "pred_pct": pred_pct,
-                "abs_err": abs_err,
-                "latest_year": latest_year,
-            }
-        )
+        return pd.read_csv(kfold_path)

@@ -163,17 +163,17 @@ class PandasModel(QAbstractTableModel):
         if isinstance(val, Real) and not isinstance(val, bool):
             number = float(val)
 
-            if col in ("??? ????????????", "????? ?????"):
+            if col in ("Год обследования", "Номер трубы"):
                 return str(int(number))
 
-            if col == "???????, %":
+            if col == "Глубина, %":
                 return f"{number:.1f}".replace(".", ",")
 
-            if col == "??????????, ?":
+            if col == "Расстояние, м":
                 return f"{number:,.1f}".replace(",", " ").replace(".", ",")
 
             if "%" in str(col):
-                return f"{number:+,.2f}".replace(",", " ").replace(".", ",")
+                return f"{number:,.2f}".replace(",", " ").replace(".", ",")
 
             if number.is_integer():
                 return f"{int(number):,}".replace(",", " ")

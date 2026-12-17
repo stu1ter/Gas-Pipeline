@@ -4,7 +4,6 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -226,10 +225,10 @@ class DashboardWindow(QMainWindow):
         model_key = self.combo_model.currentData()
         current_region = self.combo_region.currentText()
 
-        if model_key == "catboost":
-            regions = [self.catboost_region]
-        elif model_key == "history":
+        if model_key in ("catboost", "history"):
             regions = sorted(self.full_df["Регион"].dropna().unique())
+            if model_key == "catboost" and not regions and self.catboost_region:
+                regions = [self.catboost_region]
         else:
             years_count = self.full_df.groupby("Регион")["Год обследования"].nunique()
             valid_regions = years_count[years_count >= 2].index
@@ -257,40 +256,28 @@ class DashboardWindow(QMainWindow):
             return
 
         model_key = self.combo_model.currentData()
-        if model_key == "catboost":
-            current_year = self.combo_year.currentText()
-            years = [str(y) for y in CatBoostCorrosionModel.AVAILABLE_YEARS]
-            self.combo_year.blockSignals(True)
-            self.combo_year.clear()
-            self.combo_year.addItems(years)
-            idx = self.combo_year.findText(current_year)
-            self.combo_year.setCurrentIndex(idx if idx >= 0 else len(years) - 1)
-            self.combo_year.blockSignals(False)
-            self.combo_year.setEnabled(True)
-
-            for combo in (self.combo_loc, self.combo_haz):
-                combo.blockSignals(True)
-                combo.clear()
-                combo.addItem("Все", "Все")
-                combo.blockSignals(False)
-                combo.setEnabled(True)
-                combo.setToolTip("")
-            return
-
         self.combo_year.setEnabled(True)
         for combo in (self.combo_loc, self.combo_haz):
             combo.setEnabled(True)
             combo.setToolTip("")
 
         df_region = self.full_df.loc[self.full_df["Регион"] == region]
+        hist_years = sorted(
+            int(y) for y in df_region["Год обследования"].dropna().unique()
+        )
+
         if model_key == "history":
-            years = sorted(
-                str(int(y)) for y in df_region["Год обследования"].dropna().unique()
-            )
+            years = [str(y) for y in hist_years]
+        elif model_key == "catboost":
+            step = int(CatBoostCorrosionModel.MODEL_HORIZON_YEARS)
+            if hist_years:
+                latest = max(hist_years)
+                years = [str(y) for y in range(latest + step, 2036, step)]
+            elif region == self.catboost_region:
+                years = [str(y) for y in CatBoostCorrosionModel.AVAILABLE_YEARS]
+            else:
+                years = []
         else:
-            hist_years = sorted(
-                int(y) for y in df_region["Год обследования"].dropna().unique()
-            )
             if hist_years:
                 latest = max(hist_years)
                 end_year = 2035
@@ -301,6 +288,8 @@ class DashboardWindow(QMainWindow):
         self.combo_year.blockSignals(True)
         self.combo_year.clear()
         self.combo_year.addItems(years)
+        if model_key == "catboost" and years:
+            self.combo_year.setCurrentIndex(0)
         self.combo_year.blockSignals(False)
 
         self._update_other_filters(df_region)
@@ -356,9 +345,6 @@ class DashboardWindow(QMainWindow):
         year = int(year_str)
         model_key = self.combo_model.currentData()
 
-        if "Расположение_аном" in self.full_df.columns and "Расположение" not in self.full_df.columns:
-            self.full_df = self.full_df.rename(columns={"Расположение_аном": "Расположение"})
-
         filters = {
             "Расположение": self.combo_loc.currentData(),
             "Опасность": self.combo_haz.currentData(),
@@ -368,34 +354,31 @@ class DashboardWindow(QMainWindow):
         val_metrics = None
 
         if model_key == "history":
-            df_geo = self.full_df[
+            source_df = self.full_df[
                 (self.full_df["Регион"] == region) & (self.full_df["Год обследования"] == year)
             ]
-            self.engine = AnalyticsEngine(df_geo)
-            self.current_df = self.engine.filter_data(filters)
-            self.engine.df = self.current_df
         else:
             model = self.models.get(model_key)
             if not model:
                 return
 
             try:
-                predicted_df = model.run(self.full_df, region, year)
+                source_df = model.run(self.full_df, region, year)
             except Exception as e:
                 QMessageBox.warning(self, "Ошибка модели", str(e))
                 return
 
-            if predicted_df.empty:
+            if source_df.empty:
                 QMessageBox.information(self, "Модель", "Недостаточно данных для прогноза.")
                 return
-
-            self.engine = AnalyticsEngine(predicted_df)
-            self.current_df = self.engine.filter_data(filters)
-            self.engine.df = self.current_df
 
             if hasattr(model, "validate"):
                 val_df = model.validate(self.full_df, region)
                 val_metrics = getattr(model, "last_validation_metrics", None)
+
+        base_engine = AnalyticsEngine(source_df)
+        self.current_df = base_engine.filter_data(filters)
+        self.engine = AnalyticsEngine(self.current_df)
 
         while self.table_tabs.count() > 2:
             self.table_tabs.removeTab(2)
@@ -405,7 +388,6 @@ class DashboardWindow(QMainWindow):
         if hasattr(self, "dashboard_splitter"):
             self.dashboard_splitter.setSizes([430, 340])
         self.chart_stack.setCurrentIndex(0)
-        self._set_standard_kpi_titles()
         self._refresh_kpi()
         self.chart_renderer.redraw_all(
             self.engine,

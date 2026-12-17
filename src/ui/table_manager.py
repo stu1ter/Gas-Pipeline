@@ -50,11 +50,44 @@ class TableManager(QObject):
         lay.addWidget(table)
         return container, table
 
+    # Общая настройка модели, видимости колонок и ширины заголовков
+    def _configure_table_view(
+        self, table: DataTable, display, visible_cols_count: int
+    ) -> tuple[QSortFilterProxyModel, PandasModel]:
+        source_model = PandasModel(display)
+        proxy_model = QSortFilterProxyModel(self.tabs)
+        proxy_model.setSourceModel(source_model)
+        proxy_model.setSortRole(Qt.ItemDataRole.UserRole)
+
+        table.setModel(proxy_model)
+        for i in range(len(display.columns)):
+            table.setColumnHidden(i, i >= visible_cols_count)
+
+        table.resizeColumnsToContents()
+        header = table.horizontalHeader()
+        if header:
+            header.setStretchLastSection(False)
+            header.setSectionResizeMode(header.ResizeMode.Stretch)
+
+        return proxy_model, source_model
+
+    @staticmethod
+    def _count_visible_cols(display, mode: int) -> int:
+        if mode != 0:
+            return 5
+        hist_cols = [c for c in display.columns if str(c).startswith("Глубина (ист.")]
+        expected_cols = [
+            "Номер трубы", "Расстояние, м", "Глубина, %",
+            *hist_cols,
+            "Характер особенности", "Расположение", "Опасность",
+        ]
+        return sum(1 for c in expected_cols if c in display.columns)
+
     # Обновляет данные во всех базовых таблицах
     def update_tables(self, engine: AnalyticsEngine):
         self.engine = engine
-        self._setup_base_table(0, self.table_all, 'proxy_all', 'source_all')
-        self._setup_base_table(1, self.table_summary, 'proxy_summary', 'source_summary')
+        self._setup_base_table(0, self.table_all, "proxy_all", "source_all")
+        self._setup_base_table(1, self.table_summary, "proxy_summary", "source_summary")
 
     # Настраивает конкретную базовую таблицу
     def _setup_base_table(self, mode: int, table: DataTable, proxy_attr: str, source_attr: str):
@@ -62,41 +95,17 @@ class TableManager(QObject):
             return
 
         display = self.engine.get_table_data(mode=mode)
-
-        if mode == 0:
-            hist_cols = [c for c in display.columns if str(c).startswith("Глубина (ист.")]
-            expected_cols = [
-                "Номер трубы", "Расстояние, м", "Глубина, %",
-                *hist_cols,
-                "Характер особенности", "Расположение", "Опасность",
-            ]
-            visible_cols_count = sum(1 for c in expected_cols if c in display.columns)
-        else:
-            visible_cols_count = 5
-
         if display.empty:
             table.setModel(PandasModel(display))
             setattr(self, proxy_attr, None)
             return
 
-        source_model = PandasModel(display)
-        proxy_model = QSortFilterProxyModel(self.tabs)
-        proxy_model.setSourceModel(source_model)
-        proxy_model.setSortRole(Qt.ItemDataRole.UserRole)
-
-        table.setModel(proxy_model)
+        visible_cols_count = self._count_visible_cols(display, mode)
+        proxy_model, source_model = self._configure_table_view(
+            table, display, visible_cols_count
+        )
         setattr(self, proxy_attr, proxy_model)
         setattr(self, source_attr, source_model)
-
-        for i in range(len(display.columns)):
-            table.setColumnHidden(i, i >= visible_cols_count)
-
-        table.resizeColumnsToContents()
-
-        header = table.horizontalHeader()
-        if header:
-            header.setStretchLastSection(False)
-            header.setSectionResizeMode(header.ResizeMode.Stretch)
 
         sel_model = table.selectionModel()
         if sel_model is not None:
@@ -137,66 +146,7 @@ class TableManager(QObject):
             self.detail_card.set_data(data)
 
     # Создает новую вкладку с отфильтрованными данными
-
-    def update_forecast_tables(
-        self,
-        forecast,
-        feature_importance,
-        first_title="??????? ?? ?????? ?? 2028",
-        second_title="???????? ????????? ??????",
-    ):
-        """?????????? ??????? ? ???????? ????????? ? ???? ??????? ????????."""
-        self.engine = None
-
-        def set_table(table, dataframe, proxy_attr, source_attr):
-            display = dataframe.copy()
-
-            table.setSortingEnabled(False)
-            table.setSelectionBehavior(table.SelectionBehavior.SelectRows)
-            table.setSelectionMode(table.SelectionMode.SingleSelection)
-            table.setEditTriggers(table.EditTrigger.NoEditTriggers)
-            table.setAlternatingRowColors(True)
-            table.setWordWrap(False)
-
-            source_model = PandasModel(display)
-
-            if display.empty:
-                table.setModel(source_model)
-                setattr(self, proxy_attr, None)
-                setattr(self, source_attr, source_model)
-                return
-
-            proxy_model = QSortFilterProxyModel(self.tabs)
-            proxy_model.setSourceModel(source_model)
-            proxy_model.setSortRole(Qt.ItemDataRole.UserRole)
-
-            table.setModel(proxy_model)
-            table.setSortingEnabled(True)
-
-            setattr(self, proxy_attr, proxy_model)
-            setattr(self, source_attr, source_model)
-
-            for i in range(len(display.columns)):
-                table.setColumnHidden(i, False)
-
-            table.resizeColumnsToContents()
-            header = table.horizontalHeader()
-            if header:
-                header.setStretchLastSection(False)
-                header.setSectionResizeMode(header.ResizeMode.Stretch)
-
-            if proxy_model.rowCount() > 0:
-                table.selectRow(0)
-
-        self.tabs.setTabText(0, first_title)
-        self.tabs.setTabText(1, second_title)
-
-        set_table(self.table_all, forecast, "proxy_all", "source_all")
-        set_table(self.table_summary, feature_importance, "proxy_summary", "source_summary")
-
-        self.detail_card.clear()
-
-    def create_filtered_tab(self, tab_name: str, filtered_df, engine: AnalyticsEngine = None):
+    def create_filtered_tab(self, tab_name: str, filtered_df):
         for i in range(self.tabs.count()):
             if self.tabs.tabText(i) == tab_name:
                 self.tabs.setCurrentIndex(i)
@@ -205,37 +155,15 @@ class TableManager(QObject):
         if filtered_df.empty:
             return
 
-        temp_engine = AnalyticsEngine(filtered_df)
-        display = temp_engine.get_table_data(mode=0)
-
+        display = AnalyticsEngine(filtered_df).get_table_data(mode=0)
         if display.empty:
             return
 
         tab_widget, empty_table = self._create_table_widget()
-
-        source_model = PandasModel(display)
-        proxy_model = QSortFilterProxyModel(self.tabs)
-        proxy_model.setSourceModel(source_model)
-        proxy_model.setSortRole(Qt.ItemDataRole.UserRole)
-
-        empty_table.setModel(proxy_model)
-
-        hist_cols = [c for c in display.columns if str(c).startswith("Глубина (ист.")]
-        expected_cols = [
-            "Номер трубы", "Расстояние, м", "Глубина, %",
-            *hist_cols,
-            "Характер особенности", "Расположение", "Опасность",
-        ]
-        visible_cols_count = sum(1 for c in expected_cols if c in display.columns)
-
-        for i in range(len(display.columns)):
-            empty_table.setColumnHidden(i, i >= visible_cols_count)
-
-        empty_table.resizeColumnsToContents()
-        header = empty_table.horizontalHeader()
-        if header:
-            header.setStretchLastSection(False)
-            header.setSectionResizeMode(header.ResizeMode.Stretch)
+        visible_cols_count = self._count_visible_cols(display, mode=0)
+        proxy_model, source_model = self._configure_table_view(
+            empty_table, display, visible_cols_count
+        )
 
         sel_model = empty_table.selectionModel()
         if sel_model is not None:
@@ -247,9 +175,9 @@ class TableManager(QObject):
             empty_table.selectRow(0)
 
         self.custom_tables.append({
-            'table': empty_table,
-            'proxy': proxy_model,
-            'source': source_model
+            "table": empty_table,
+            "proxy": proxy_model,
+            "source": source_model,
         })
 
         self.tabs.addTab(tab_widget, tab_name)
@@ -310,7 +238,7 @@ class TableManager(QObject):
             custom_idx = current_index - 2
             if custom_idx < len(self.custom_tables):
                 tab_data = self.custom_tables[custom_idx]
-                table, proxy = tab_data['table'], tab_data['proxy']
+                table, proxy = tab_data["table"], tab_data["proxy"]
             else:
                 return
 
@@ -326,11 +254,11 @@ class TableManager(QObject):
         elif index == 1:
             table, proxy, mode = self.table_summary, self.proxy_summary, 1
         else:
-            custom_idx = index - 2
+            custom_idx = current_index = index - 2
             if custom_idx < len(self.custom_tables):
                 tab_data = self.custom_tables[custom_idx]
-                table, proxy = tab_data['table'], tab_data['proxy']
-                mode = -1  # Специальный маркер для кастомных вкладок
+                table, proxy = tab_data["table"], tab_data["proxy"]
+                mode = -1
             else:
                 return
 

@@ -18,10 +18,11 @@ class ChartRenderer:
         self.on_class_clicked = on_class_clicked
         self.on_distance_clicked = on_distance_clicked
 
-        # Отключаем constrained_layout для пирога, чтобы работал tight_layout
+        # Отключаем constrained_layout для левого холста, чтобы корректно работал subplots_adjust
         self.fig_pie = Figure(figsize=(6, 3), dpi=100, constrained_layout=False)
         self.canvas_pie = FigureCanvas(self.fig_pie)
-        self.canvas_pie.mpl_connect('pick_event', self._on_pie_pick)
+        self.canvas_pie.mpl_connect("pick_event", self._on_pie_pick)
+
         self._profile_df = pd.DataFrame()
         self._ax_profile = None
         self._annot = None
@@ -30,17 +31,17 @@ class ChartRenderer:
         self._bg_cache = None
         self._last_hover_idx = None
 
-        self.canvas_pie.mpl_connect('motion_notify_event', self._on_profile_hover)
-        self.canvas_pie.mpl_connect('button_press_event', self._on_profile_click)
-        self.canvas_pie.mpl_connect('resize_event', lambda _e: setattr(self, '_bg_cache', None))
+        self.canvas_pie.mpl_connect("motion_notify_event", self._on_profile_hover)
+        self.canvas_pie.mpl_connect("button_press_event", self._on_profile_click)
+        self.canvas_pie.mpl_connect("resize_event", lambda _e: setattr(self, "_bg_cache", None))
 
         self.fig_bar = Figure(figsize=(4, 3), dpi=100, constrained_layout=True)
         self.canvas_bar = FigureCanvas(self.fig_bar)
-        self.canvas_bar.mpl_connect('pick_event', self._on_bar_pick)
+        self.canvas_bar.mpl_connect("pick_event", self._on_bar_pick)
 
         self.fig_top = Figure(figsize=(4, 3), dpi=100, constrained_layout=True)
         self.canvas_top = FigureCanvas(self.fig_top)
-        self.canvas_top.mpl_connect('pick_event', self._on_hist_pick)
+        self.canvas_top.mpl_connect("pick_event", self._on_hist_pick)
 
     def get_canvases(self) -> list[QWidget]:
         return [self.canvas_pie, self.canvas_bar, self.canvas_top]
@@ -48,22 +49,22 @@ class ChartRenderer:
     def _on_pie_pick(self, event):
         artist = event.artist
         if isinstance(artist, Wedge):
-            label = getattr(artist, 'custom_label', None)
-            if label and label != 'Другие' and self.on_defect_clicked:
+            label = getattr(artist, "custom_label", None)
+            if label and label != "Другие" and self.on_defect_clicked:
                 self.on_defect_clicked(label)
 
     def _on_bar_pick(self, event):
         artist = event.artist
         if isinstance(artist, Rectangle):
-            label = getattr(artist, 'custom_label', None)
+            label = getattr(artist, "custom_label", None)
             if label and self.on_class_clicked:
                 self.on_class_clicked(label)
 
     def _on_hist_pick(self, event):
         artist = event.artist
         if isinstance(artist, Rectangle):
-            x_start = getattr(artist, 'custom_x_start', None)
-            x_end = getattr(artist, 'custom_x_end', None)
+            x_start = getattr(artist, "custom_x_start", None)
+            x_end = getattr(artist, "custom_x_end", None)
             if x_start is not None and x_end is not None and self.on_distance_clicked:
                 self.on_distance_clicked(x_start, x_end)
 
@@ -83,7 +84,6 @@ class ChartRenderer:
             self.canvas_pie.blit(self.fig_pie.bbox)
         else:
             self.canvas_pie.draw_idle()
-
 
     def _on_profile_hover(self, event):
         if (
@@ -134,10 +134,14 @@ class ChartRenderer:
             self._hover_line.set_visible(True)
 
         if self._hover_point:
-            self._hover_point.set_offsets([
-                [row["dist_mid_km"], row["pred_max"]],
-                [row["dist_mid_km"], row["hist_max"]],
-            ])
+            offsets = np.asarray(
+                [
+                    [row["dist_mid_km"], row["pred_max"]],
+                    [row["dist_mid_km"], row["hist_max"]],
+                ],
+                dtype=float,
+            )
+            self._hover_point.set_offsets(offsets)
             self._hover_point.set_visible(True)
 
         self.canvas_pie.restore_region(self._bg_cache)
@@ -170,7 +174,6 @@ class ChartRenderer:
     def _draw_depth_profile(self, engine, current_df: pd.DataFrame):
         fig = self.fig_pie
         fig.clear()
-        fig.set_size_inches(6, 3)
         ax = fig.add_subplot(111)
         self._ax_profile = ax
 
@@ -178,9 +181,9 @@ class ChartRenderer:
         self._profile_df = profile_df
 
         if not profile_df.empty:
-            x = profile_df["dist_mid_km"].to_numpy()
-            y_hist = profile_df["hist_max"].to_numpy()
-            y_pred = profile_df["pred_max"].to_numpy()
+            x = profile_df["dist_mid_km"].to_numpy(dtype=float)
+            y_hist = profile_df["hist_max"].to_numpy(dtype=float)
+            y_pred = profile_df["pred_max"].to_numpy(dtype=float)
 
             target_year = None
             if "Год обследования" in current_df.columns:
@@ -208,12 +211,13 @@ class ChartRenderer:
             ax.fill_between(x, 0, y_hist, color=Palette.ACCENT, alpha=0.12)
             ax.set_xlabel("Расстояние вдоль трубы, км", fontsize=8)
             ax.set_ylabel("Макс. глубина, %", fontsize=8)
-            ax.spines['top'].set_visible(False)
-            ax.spines['right'].set_visible(False)
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
             ax.grid(True, linestyle="--", alpha=0.15, color=Palette.TEXT)
             ax.set_axisbelow(True)
 
-            y_max = max(float(np.max(y_pred)), 10.0)
+            finite_pred = y_pred[np.isfinite(y_pred)]
+            y_max = max(float(np.max(finite_pred)), 10.0) if len(finite_pred) else 10.0
             ax.set_ylim(0, min(105.0, y_max * 1.15))
             ax.margins(x=0.02)
 
@@ -256,7 +260,16 @@ class ChartRenderer:
 
         self._theme(ax, "Максимальная глубина коррозии по длине трубы")
 
-    def redraw_all(self, engine, current_df: pd.DataFrame, val_df: pd.DataFrame | None = None):
+    def redraw_all(
+        self,
+        engine,
+        current_df: pd.DataFrame,
+        val_df: pd.DataFrame | None = None,
+        val_metrics: dict | None = None,
+    ):
+        self._bg_cache = None
+        self._last_hover_idx = None
+
         hist_cols = [c for c in current_df.columns if str(c).startswith("Глубина (ист.")]
         is_prediction = len(hist_cols) > 0
 
@@ -268,18 +281,15 @@ class ChartRenderer:
             self._annot = None
             self._hover_point = None
             self._hover_line = None
-            self._bg_cache = None
-            self._last_hover_idx = None
             self._draw_defect_types(engine)
 
         self._draw_danger_classes(engine)
 
         if is_prediction and val_df is not None:
-            self._draw_model_accuracy(val_df)
+            self._draw_model_accuracy(val_df, val_metrics=val_metrics)
         else:
             self._draw_distance_concentration(engine)
 
-        # Просто перерисовываем холсты, tight_layout уже применен внутри методов
         self.canvas_pie.draw_idle()
         self.canvas_bar.draw_idle()
         self.canvas_top.draw_idle()
@@ -287,7 +297,7 @@ class ChartRenderer:
     def _theme(self, ax, title):
         ax.set_facecolor(self.DARK_BG)
         ax.figure.patch.set_facecolor(self.DARK_BG)
-        ax.set_title(title, fontsize=10, fontweight="bold",fontfamily="Segoe UI", color=Palette.TEXT, pad=8)
+        ax.set_title(title, fontsize=10, fontweight="bold", fontfamily="Segoe UI", color=Palette.TEXT, pad=8)
         ax.tick_params(colors=Palette.TEXT_DIM, labelsize=8)
         ax.xaxis.label.set_color(Palette.TEXT_DIM)
         ax.yaxis.label.set_color(Palette.TEXT_DIM)
@@ -297,8 +307,6 @@ class ChartRenderer:
     def _draw_defect_types(self, engine):
         fig = self.fig_pie
         fig.clear()
-
-        fig.set_size_inches(6, 3)
         ax = fig.add_subplot(111)
 
         data = engine.get_defect_types_chart_data()
@@ -311,8 +319,11 @@ class ChartRenderer:
                 plot_data = data
 
             wedges, _, autotexts = ax.pie(
-                plot_data, labels=None, autopct="%1.0f%%",
-                startangle=140, radius=1.0,
+                plot_data,
+                labels=None,
+                autopct="%1.0f%%",
+                startangle=140,
+                radius=1.0,
                 textprops={"fontsize": 8, "color": Palette.TEXT},
                 wedgeprops={"edgecolor": Palette.BG, "linewidth": 1},
             )
@@ -331,14 +342,12 @@ class ChartRenderer:
                 bbox_to_anchor=(0.95, 0.5),
                 fontsize=8,
                 frameon=False,
-                labelcolor=Palette.TEXT
+                labelcolor=Palette.TEXT,
             )
 
             fig.subplots_adjust(left=0.0, right=0.75, top=0.9, bottom=0.05)
-
         else:
-            ax.text(0.5, 0.5, "Нет данных", ha="center", va="center",
-                    color=Palette.TEXT_DIM)
+            ax.text(0.5, 0.5, "Нет данных", ha="center", va="center", color=Palette.TEXT_DIM)
             fig.subplots_adjust(left=0.0, right=1.0, top=0.9, bottom=0.1)
 
         self._theme(ax, "Типы дефектов")
@@ -375,14 +384,21 @@ class ChartRenderer:
                 bar.custom_label = label
 
                 w = bar.get_width()
-                ax.text(w + max(values)*0.02, bar.get_y() + bar.get_height() / 2,
-                        f"{int(w)}", va="center", ha="left", fontsize=9,
-                        color=Palette.TEXT, fontweight="bold")
+                ax.text(
+                    w + max(values) * 0.02,
+                    bar.get_y() + bar.get_height() / 2,
+                    f"{int(w)}",
+                    va="center",
+                    ha="left",
+                    fontsize=9,
+                    color=Palette.TEXT,
+                    fontweight="bold",
+                )
 
             ax.set_xlim(0, max(values) * 1.15)
             ax.set_xlabel("Кол-во дефектов", fontsize=8)
-            ax.spines['top'].set_visible(False)
-            ax.spines['right'].set_visible(False)
+            ax.spines["top"].set_visible(False)
+            ax.spines["right"].set_visible(False)
             ax.grid(axis="x", alpha=0.15, color=Palette.TEXT)
             ax.set_axisbelow(True)
         else:
@@ -408,7 +424,7 @@ class ChartRenderer:
 
             def format_distance(x, pos):
                 if x >= 1000:
-                    return f"{int(x/1000)}k"
+                    return f"{int(x / 1000)}k"
                 return f"{int(x)}"
 
             ax.xaxis.set_major_formatter(ticker.FuncFormatter(format_distance))
@@ -416,53 +432,107 @@ class ChartRenderer:
             for i, patch in enumerate(patches):
                 patch.set_picker(True)
                 patch.custom_x_start = bins[i]
-                patch.custom_x_end = bins[i+1]
+                patch.custom_x_end = bins[i + 1]
         else:
-            ax.text(0.5, 0.5, "Нет данных", ha="center", va="center",
-                    color=Palette.TEXT_DIM)
+            ax.text(0.5, 0.5, "Нет данных", ha="center", va="center", color=Palette.TEXT_DIM)
 
         self._theme(ax, "Концентрация по расстоянию")
 
-    def _draw_model_accuracy(self, val_df: pd.DataFrame):
+    @staticmethod
+    def _oof_metrics_fallback(actual_m3: np.ndarray, pred_m3: np.ndarray) -> dict:
+        mae = float(np.mean(np.abs(actual_m3 - pred_m3)))
+        rmse = float(np.sqrt(np.mean((actual_m3 - pred_m3) ** 2)))
+        denom = float(np.sum((actual_m3 - actual_m3.mean()) ** 2))
+        r2 = float(1 - np.sum((actual_m3 - pred_m3) ** 2) / denom) if denom > 0 else np.nan
+        return {"n": int(len(actual_m3)), "mae": mae, "rmse": rmse, "r2": r2}
+
+    def _draw_model_accuracy(self, val_df: pd.DataFrame, val_metrics: dict | None = None):
+        _ = val_metrics
         fig = self.fig_top
         fig.clear()
         ax = fig.add_subplot(111)
 
-        if not val_df.empty:
-            x = np.arange(1, len(val_df) + 1)
-            y_fact = val_df["fact_pct"].to_numpy()
-            y_pred = val_df["pred_pct"].to_numpy()
-            mae = float(val_df["abs_err"].mean())
-            latest_year = int(val_df["latest_year"].iloc[0])
+        if val_df is not None and not val_df.empty:
+            oof_cols = {"distance_m", "volume_2025", "volume_2025_pred"}
+            if oof_cols.issubset(val_df.columns):
+                ordered = val_df.sort_values("distance_m").reset_index(drop=True).copy()
+                x = pd.to_numeric(ordered["distance_m"], errors="coerce").to_numpy(dtype=float)
+                actual = pd.to_numeric(ordered["volume_2025"], errors="coerce")
+                predicted = pd.to_numeric(ordered["volume_2025_pred"], errors="coerce")
 
-            ax.plot(
-                x, y_fact, color=Palette.ACCENT, linewidth=1.6, marker="o", markersize=3, label=f"Факт ({latest_year})"
-            )
-            ax.plot(
-                x, y_pred, color="#FF7043", linewidth=1.6, linestyle="--", marker="s", markersize=3, label="Прогноз"
-            )
+                valid = (
+                    np.isfinite(x)
+                    & np.isfinite(actual.to_numpy(dtype=float))
+                    & np.isfinite(predicted.to_numpy(dtype=float))
+                )
+                x = x[valid]
+                actual_smooth = (
+                    actual[valid].rolling(20, center=True, min_periods=1).mean().to_numpy(dtype=float)
+                )
+                pred_smooth = (
+                    predicted[valid].rolling(20, center=True, min_periods=1).mean().to_numpy(dtype=float)
+                )
 
-            ax.set_xlabel("Тестовые трубы (каждая 5-я)", fontsize=8)
-            ax.set_ylabel("Макс. глубина, %", fontsize=8)
+                if len(x) > 0:
+                    ax.plot(x, actual_smooth, color=Palette.ACCENT, linewidth=1.6, label="Факт, окно 20 труб")
+                    ax.plot(x, pred_smooth, color="#FF7043", linewidth=1.6, label="Прогноз, окно 20 труб")
+                    ax.set_xlabel("Расстояние вдоль трассы, м", fontsize=8)
+                    ax.set_ylabel("Объём, м³", fontsize=8)
+                    ax.spines["top"].set_visible(False)
+                    ax.spines["right"].set_visible(False)
+                    ax.grid(True, linestyle="--", alpha=0.15, color=Palette.TEXT)
+                    ax.set_axisbelow(True)
 
-            ax.spines['top'].set_visible(False)
-            ax.spines['right'].set_visible(False)
-            ax.grid(True, linestyle="--", alpha=0.15, color=Palette.TEXT)
-            ax.set_axisbelow(True)
+                    leg = ax.legend(
+                        loc="upper right",
+                        frameon=True,
+                        facecolor=Palette.PANEL_ALT,
+                        edgecolor=Palette.BORDER,
+                        fontsize=7.5,
+                    )
+                    for text in leg.get_texts():
+                        text.set_color(Palette.TEXT)
 
-            leg = ax.legend(
-                loc="upper right",
-                frameon=True,
-                facecolor=Palette.PANEL_ALT,
-                edgecolor=Palette.BORDER,
-                fontsize=7.5,
-            )
-            for text in leg.get_texts():
-                text.set_color(Palette.TEXT)
+                    self._theme(ax, "Точность модели")
+                    return
 
-            title = "Точность модели"
-        else:
-            ax.text(0.5, 0.5, "Недостаточно данных для теста", ha="center", va="center", color=Palette.TEXT_DIM)
-            title = "Точность модели (тест 20%)"
+            if {"fact_pct", "pred_pct"}.issubset(val_df.columns):
+                x = np.arange(1, len(val_df) + 1)
+                y_fact = pd.to_numeric(val_df["fact_pct"], errors="coerce").to_numpy(dtype=float)
+                y_pred = pd.to_numeric(val_df["pred_pct"], errors="coerce").to_numpy(dtype=float)
+                latest_year = int(val_df["latest_year"].iloc[0]) if "latest_year" in val_df.columns else ""
+                fact_label = f"Факт ({latest_year})" if latest_year else "Факт"
 
-        self._theme(ax, title)
+                ax.plot(x, y_fact, color=Palette.ACCENT, linewidth=1.6, marker="o", markersize=3, label=fact_label)
+                ax.plot(
+                    x,
+                    y_pred,
+                    color="#FF7043",
+                    linewidth=1.6,
+                    linestyle="--",
+                    marker="s",
+                    markersize=3,
+                    label="Прогноз",
+                )
+                ax.set_xlabel("Тестовые трубы (каждая 5-я)", fontsize=8)
+                ax.set_ylabel("Макс. глубина, %", fontsize=8)
+                ax.spines["top"].set_visible(False)
+                ax.spines["right"].set_visible(False)
+                ax.grid(True, linestyle="--", alpha=0.15, color=Palette.TEXT)
+                ax.set_axisbelow(True)
+
+                leg = ax.legend(
+                    loc="upper right",
+                    frameon=True,
+                    facecolor=Palette.PANEL_ALT,
+                    edgecolor=Palette.BORDER,
+                    fontsize=7.5,
+                )
+                for text in leg.get_texts():
+                    text.set_color(Palette.TEXT)
+
+                self._theme(ax, "Точность модели")
+                return
+
+        ax.text(0.5, 0.5, "Недостаточно данных для теста", ha="center", va="center", color=Palette.TEXT_DIM)
+        self._theme(ax, "Точность модели")

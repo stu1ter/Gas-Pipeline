@@ -31,12 +31,21 @@ class AnalyticsEngine:
 
         total = len(self.df)
 
-        max_depth = float(self.df["Глубина, %"].max())
+        if "Глубина, %" in self.df.columns:
+            max_depth = float(pd.to_numeric(self.df["Глубина, %"], errors="coerce").max())
+        else:
+            max_depth = 0.0
 
-        unique_defects = self.df["Характер особенности"].nunique()
+        unique_defects = (
+            int(self.df["Характер особенности"].nunique())
+            if "Характер особенности" in self.df.columns
+            else 0
+        )
 
         if "Опасность" in self.df.columns and "Номер трубы" in self.df.columns:
-            pipes_replacement = self.df[self.df["Опасность"] == "(a)"]["Номер трубы"].nunique()
+            pipes_replacement = int(
+                self.df[self.df["Опасность"] == "(a)"]["Номер трубы"].nunique()
+            )
         else:
             pipes_replacement = 0
 
@@ -44,16 +53,15 @@ class AnalyticsEngine:
             "total": total,
             "pipes_replacement": pipes_replacement,
             "max_depth": round(max_depth, 1) if pd.notna(max_depth) else 0.0,
-            "unique_defects": unique_defects
+            "unique_defects": unique_defects,
         }
 
     # Подготовка данных для круговой диаграммы
     def get_defect_types_chart_data(self) -> pd.Series:
-        if self.df.empty:
+        if self.df.empty or "Характер особенности" not in self.df.columns:
             return pd.Series(dtype=int)
 
-        counts = self.df["Характер особенности"].value_counts()
-        return counts
+        return self.df["Характер особенности"].value_counts()
 
     # Подготовка данных для диаграммы классов опасности
     def get_danger_classes_data(self) -> dict:
@@ -65,7 +73,7 @@ class AnalyticsEngine:
         return {
             "(a)": int(counts.get("(a)", 0)),
             "(b)": int(counts.get("(b)", 0)),
-            "(c)": int(counts.get("(c)", 0))
+            "(c)": int(counts.get("(c)", 0)),
         }
 
     # Подготовка данных для графика концентрации по расстоянию
@@ -73,7 +81,6 @@ class AnalyticsEngine:
         if self.df.empty or "Расстояние, м" not in self.df.columns:
             return []
 
-        # Берем только валидные числовые значения и переводим в список
         return self.df["Расстояние, м"].dropna().tolist()
 
     # Возвращает профиль максимальной глубины (история vs прогноз) по длине трубопровода.
@@ -130,7 +137,6 @@ class AnalyticsEngine:
         if self.df.empty or "Расстояние, м" not in self.df.columns:
             return pd.DataFrame()
 
-        # Фильтруем с учетом границ (включительно для левой, исключительно для правой)
         mask = (self.df["Расстояние, м"] >= x_start) & (self.df["Расстояние, м"] < x_end)
         return self.df[mask]
 
@@ -140,7 +146,11 @@ class AnalyticsEngine:
             return pd.DataFrame()
 
         if mode == 0:
-            display = self.df.sort_values(by="Глубина, %", ascending=False, na_position="last")
+            if "Глубина, %" in self.df.columns:
+                display = self.df.sort_values(by="Глубина, %", ascending=False, na_position="last")
+            else:
+                display = self.df.copy()
+
             hist_cols = [c for c in display.columns if str(c).startswith("Глубина (ист.")]
             visible_cols = [
                 "Номер трубы",
@@ -155,34 +165,47 @@ class AnalyticsEngine:
             other_cols = [c for c in display.columns if c not in visible_cols]
             return display[visible_cols + other_cols].reset_index(drop=True)
 
-        else:
-            valid = self.df.dropna(subset=["Номер трубы"])
-            if valid.empty:
-                return pd.DataFrame()
+        if "Номер трубы" not in self.df.columns:
+            return pd.DataFrame()
 
+        valid = self.df.dropna(subset=["Номер трубы"])
+        if valid.empty:
+            return pd.DataFrame()
+
+        if "Опасность" in valid.columns:
             grouped = valid.groupby("Номер трубы").agg(
                 total=("Номер трубы", "size"),
                 count_a=("Опасность", lambda x: (x == "(a)").sum()),
                 count_b=("Опасность", lambda x: (x == "(b)").sum()),
                 count_c=("Опасность", lambda x: (x == "(c)").sum()),
             ).reset_index()
+        else:
+            grouped = valid.groupby("Номер трубы").agg(
+                total=("Номер трубы", "size"),
+            ).reset_index()
+            grouped["count_a"] = 0
+            grouped["count_b"] = 0
+            grouped["count_c"] = 0
 
-            grouped.rename(columns={
-                "total": "Кол-во дефектов",
-                "count_a": "Класс (a)",
-                "count_b": "Класс (b)",
-                "count_c": "Класс (c)"
-            }, inplace=True)
+        grouped.rename(columns={
+            "total": "Кол-во дефектов",
+            "count_a": "Класс (a)",
+            "count_b": "Класс (b)",
+            "count_c": "Класс (c)",
+        }, inplace=True)
 
-            grouped = grouped.sort_values(
-                by=["Класс (a)", "Класс (b)", "Класс (c)", "Кол-во дефектов"],
-                ascending=[False, False, False, False]
-            )
+        grouped = grouped.sort_values(
+            by=["Класс (a)", "Класс (b)", "Класс (c)", "Кол-во дефектов"],
+            ascending=[False, False, False, False],
+        )
 
-            return grouped.reset_index(drop=True)
+        return grouped.reset_index(drop=True)
 
     # Получение общей информации по конкретной трубе
     def get_pipe_details(self, pipe_number: str) -> dict:
+        if "Номер трубы" not in self.df.columns:
+            return {}
+
         pipe_df = self.df[self.df["Номер трубы"].astype(str) == str(pipe_number)]
         if pipe_df.empty:
             return {}
@@ -190,12 +213,13 @@ class AnalyticsEngine:
         first_row = pipe_df.iloc[0]
 
         has_hazard_col = "Опасность" in pipe_df.columns
+        has_depth_col = "Глубина, %" in pipe_df.columns
         details = {
             "Номер трубы": str(pipe_number),
             "Регион": first_row.get("Регион", "Нет данных"),
             "Год обследования": first_row.get("Год обследования"),
             "Всего дефектов": len(pipe_df),
-            "Макс. глубина, %": pipe_df["Глубина, %"].max(),
+            "Макс. глубина, %": pipe_df["Глубина, %"].max() if has_depth_col else pd.NA,
             "Класс (a)": len(pipe_df[pipe_df["Опасность"] == "(a)"]) if has_hazard_col else 0,
             "Класс (b)": len(pipe_df[pipe_df["Опасность"] == "(b)"]) if has_hazard_col else 0,
             "Класс (c)": len(pipe_df[pipe_df["Опасность"] == "(c)"]) if has_hazard_col else 0,

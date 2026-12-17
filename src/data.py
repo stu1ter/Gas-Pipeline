@@ -20,7 +20,6 @@ class DataLoader:
 
     # Столбцы, которые должны иметь числовой тип
     NUMERIC_COLUMNS: ClassVar[list[str]] = [
-        "Расстояние, м_аном",
         "Расстояние, м_швы",
         "Расстояние, м",
         "Длина трубы, м",
@@ -43,7 +42,6 @@ class DataLoader:
         "б/н", "н/д", "#н/д",
         "?", "??",
     })
-
 
     # Загружает CSV-файл, проверяет обязательные столбцы и выполняет очистку данных.
     def load_and_clean(self, filepath: str) -> pd.DataFrame:
@@ -89,8 +87,17 @@ class DataLoader:
     def _clean(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
 
-        if "Расстояние, м_аном" in df.columns:
-            df = df.rename(columns={"Расстояние, м_аном": "Расстояние, м"})
+        rename_map = {
+            "Расстояние, м_аном": "Расстояние, м",
+            "Расположение_аном": "Расположение",
+        }
+        existing_renames = {
+            src: dst for src, dst in rename_map.items()
+            if src in df.columns and dst not in df.columns
+        }
+        if existing_renames:
+            df = df.rename(columns=existing_renames)
+
         self._apply_na_tokens(df)
 
         for col in df.select_dtypes(include=["object", "string"]).columns:
@@ -131,7 +138,7 @@ class DataLoader:
 
         return df
 
-    # Заменяет типовые маркеры пропусков на pd.NA."""
+    # Заменяет типовые маркеры пропусков на pd.NA.
     def _apply_na_tokens(self, df: pd.DataFrame) -> None:
         na_cf = {t.casefold() for t in self.NA_TOKENS}
 
@@ -140,7 +147,8 @@ class DataLoader:
             mask = s.str.casefold().isin(na_cf).fillna(False)
             df.loc[mask, col] = pd.NA
 
-# Модель pandas DataFrame для отображения данныx в таблице PyQt6.
+
+# Модель pandas DataFrame для отображения данных в таблице PyQt6.
 class PandasModel(QAbstractTableModel):
     def __init__(self, data: pd.DataFrame):
         super().__init__()
@@ -161,16 +169,24 @@ class PandasModel(QAbstractTableModel):
             return ""
 
         if isinstance(val, Real) and not isinstance(val, bool):
-            if col == "Год обследования":
-                return str(int(float(val)))
+            number = float(val)
+
+            if col in ("Год обследования", "Номер трубы"):
+                return str(int(number))
 
             if col == "Глубина, %":
-                return f"{val:.1f}"
+                return f"{number:.1f}".replace(".", ",")
 
-            if float(val).is_integer():
-                return str(int(float(val)))
+            if col == "Расстояние, м":
+                return f"{number:,.1f}".replace(",", " ").replace(".", ",")
 
-            return f"{val:.2f}"
+            if "%" in str(col):
+                return f"{number:,.2f}".replace(",", " ").replace(".", ",")
+
+            if number.is_integer():
+                return f"{int(number):,}".replace(",", " ")
+
+            return f"{number:,.2f}".replace(",", " ").replace(".", ",")
 
         return str(val)
 
@@ -186,15 +202,9 @@ class PandasModel(QAbstractTableModel):
             row_background = []
 
             for col, val in row.items():
+                row_display.append(self._format_value(col, val))
 
-                # Форматирование значения
-                row_display.append(
-                    self._format_value(col, val)
-                )
-
-                # Цвет текста
                 fg = None
-
                 if col == "Опасность":
                     if pd.notna(val) and val == "(a)":
                         fg = QColor("#FF5252")
@@ -202,7 +212,6 @@ class PandasModel(QAbstractTableModel):
                         fg = QColor("#FFA726")
                     elif pd.notna(val) and val == "(c)":
                         fg = QColor("#FFEB3B")
-
                 elif col == "Класс (a)" and pd.notna(val) and val > 0:
                     fg = QColor("#FF5252")
                 elif col == "Класс (b)" and pd.notna(val) and val > 0:
@@ -211,18 +220,12 @@ class PandasModel(QAbstractTableModel):
                     fg = QColor("#FFEB3B")
                 elif str(col).startswith("Глубина (ист.") and pd.notna(val):
                     fg = QColor("#4A90D9")
-                elif (
-                    col == "Глубина, %"
-                    and pd.notna(val)
-                    and val >= 40.0
-                ):
+                elif col == "Глубина, %" and pd.notna(val) and val >= 40.0:
                     fg = QColor("#FF5252")
 
                 row_foreground.append(fg)
 
-                # Цвет фона
                 bg = None
-
                 if col == "Опасность" and pd.notna(val) and val == "(a)":
                     bg = QColor(255, 82, 82, 40)
 
@@ -235,13 +238,11 @@ class PandasModel(QAbstractTableModel):
     def rowCount(self, parent=None):
         if parent is not None and parent.isValid():
             return 0
-
         return len(self._cache_display)
 
     def columnCount(self, parent=None):
         if parent is not None and parent.isValid():
             return 0
-
         return len(self._headers)
 
     # Выдает текст, цвета и данные для сортировки по запросу.
@@ -274,13 +275,10 @@ class PandasModel(QAbstractTableModel):
 
         if role == Qt.ItemDataRole.UserRole:
             val = self._data.iloc[row, col]
-
             if pd.isna(val):
                 return ""
-
             if isinstance(val, Real) and not isinstance(val, bool):
                 return float(val)
-
             return str(val).lower()
 
         return None
@@ -290,13 +288,11 @@ class PandasModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             if orientation == Qt.Orientation.Horizontal and 0 <= section < len(self._headers):
                 return self._headers[section]
-
-            elif orientation == Qt.Orientation.Vertical and 0 <= section < len(self._data.index):
+            if orientation == Qt.Orientation.Vertical and 0 <= section < len(self._data.index):
                 return str(self._data.index[section])
-
         return None
 
-    #  Возвращает данные выбранной строки в виде словаря для карточки аномалии.
+    # Возвращает данные выбранной строки в виде словаря для карточки аномалии.
     def get_row_dict(self, row: int) -> dict:
         if row < 0 or row >= len(self._data):
             return {}
@@ -305,10 +301,6 @@ class PandasModel(QAbstractTableModel):
         result = {}
 
         for col, val in row_data.items():
-
-            if pd.isna(val):
-                result[col] = "Нет данных"
-            else:
-                result[col] = self._format_value(col, val)
+            result[col] = "Нет данных" if pd.isna(val) else self._format_value(col, val)
 
         return result

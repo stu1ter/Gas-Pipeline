@@ -4,11 +4,11 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 
 from analytics import AnalyticsEngine
 from models.base import PredictionModel
+from models.catboost import CatBoostCorrosionModel
 from models.corrosion import CorrosionSpeedModel
 from ui.charts import ChartRenderer
 from ui.overlay import LoadingOverlay
@@ -41,11 +42,11 @@ class DashboardWindow(QMainWindow):
         self.current_df = full_df.copy()
         self.engine = AnalyticsEngine(self.current_df)
 
-        # Инициализация моделей
         self.models: dict[str, PredictionModel] = {
-            "victoria": CorrosionSpeedModel()
+            "victoria": CorrosionSpeedModel(),
+            "catboost": CatBoostCorrosionModel(),
         }
-        self._validation_cache: dict[tuple[str, str], pd.DataFrame] = {}
+        self.catboost_region = CatBoostCorrosionModel.REGION_NAME
 
         self._is_updating = False
 
@@ -83,24 +84,19 @@ class DashboardWindow(QMainWindow):
         main_lay.setContentsMargins(0, 0, 0, 0)
         main_lay.setSpacing(12)
 
-        # 1. Комбобокс выбора модели
         self.combo_model, model_w = make_filter_field("Модель", 240)
         self.combo_model.addItem("Исторические данные", "history")
         self.combo_model.addItem(self.models["victoria"].name, "victoria")
+        self.combo_model.addItem(self.models["catboost"].name, "catboost")
         self.combo_model.currentIndexChanged.connect(self._on_model_changed)
         main_lay.addWidget(model_w)
 
-        # 2. Комбобокс выбора участка
         self.combo_region, region_w = make_filter_field("Участок", 240)
         self.combo_region.currentIndexChanged.connect(self._on_region_changed)
         main_lay.addWidget(region_w)
 
-        # 3. Комбобокс выбора года
         self.combo_year, year_w = make_filter_field("Год", 100)
-
-        # Ограничиваем выпадающий список 5 видимыми элементами
         self.combo_year.setMaxVisibleItems(5)
-
         main_lay.addWidget(year_w)
 
         filters_row.addWidget(main_group)
@@ -158,26 +154,33 @@ class DashboardWindow(QMainWindow):
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self._build_charts())
         splitter.addWidget(self._build_table())
-        splitter.setSizes([350, 400])
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([430, 340])
+        self.dashboard_splitter = splitter
         return splitter
 
     def _build_charts(self) -> QWidget:
-        w = QWidget()
-        w.setMinimumHeight(280)
-        lay = QHBoxLayout(w)
+        self.chart_stack = QStackedWidget()
+        self.chart_stack.setMinimumHeight(280)
+
+        standard = QWidget()
+        lay = QHBoxLayout(standard)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
 
         self.chart_renderer = ChartRenderer(
             on_defect_clicked=self._on_chart_defect_clicked,
             on_class_clicked=self._on_chart_class_clicked,
-            on_distance_clicked=self._on_chart_distance_clicked
+            on_distance_clicked=self._on_chart_distance_clicked,
         )
+        stretches = [10, 8, 11]
+        for idx, canvas in enumerate(self.chart_renderer.get_canvases()):
+            stretch = stretches[idx] if idx < len(stretches) else 10
+            lay.addWidget(canvas, stretch=stretch)
 
-        for canvas in self.chart_renderer.get_canvases():
-            lay.addWidget(canvas)
-
-        return w
+        self.chart_stack.addWidget(standard)
+        return self.chart_stack
 
     def _build_table(self) -> QWidget:
         w = QWidget()
@@ -198,7 +201,6 @@ class DashboardWindow(QMainWindow):
 
         self.table_tabs.tabCloseRequested.connect(self.table_manager.close_tab)
         tab_bar = self.table_tabs.tabBar()
-
         if tab_bar is not None:
             tab_bar.installEventFilter(self)
         self.table_tabs.currentChanged.connect(self._on_tab_changed)
@@ -219,15 +221,15 @@ class DashboardWindow(QMainWindow):
         self._on_region_changed()
         self.update_dashboard()
 
-    # Обновляет список доступных участков в зависимости от выбранной модели
     def _update_region_list(self):
         model_key = self.combo_model.currentData()
         current_region = self.combo_region.currentText()
 
-        if model_key == "history":
+        if model_key in ("catboost", "history"):
             regions = sorted(self.full_df["Регион"].dropna().unique())
+            if model_key == "catboost" and not regions and self.catboost_region:
+                regions = [self.catboost_region]
         else:
-            # Оставляем только регионы, у которых есть минимум 2 уникальных года
             years_count = self.full_df.groupby("Регион")["Год обследования"].nunique()
             valid_regions = years_count[years_count >= 2].index
             regions = sorted(valid_regions)
@@ -236,52 +238,58 @@ class DashboardWindow(QMainWindow):
         self.combo_region.clear()
         self.combo_region.addItems(regions)
 
-        # Пытаемся сохранить текущий выбор, если он есть в новом списке
         idx = self.combo_region.findText(current_region)
         if idx >= 0:
             self.combo_region.setCurrentIndex(idx)
 
         self.combo_region.blockSignals(False)
+        self.combo_region.setEnabled(True)
 
-    # При смене модели обновляем и участки, и года
     def _on_model_changed(self):
         self._update_region_list()
         self._on_region_changed()
 
-    # Обновляет список годов при смене региона или модели
     def _on_region_changed(self):
         region = self.combo_region.currentText()
         if not region:
             self.combo_year.clear()
             return
 
-        df_region = self.full_df.loc[self.full_df["Регион"] == region]
         model_key = self.combo_model.currentData()
+        self.combo_year.setEnabled(True)
+        for combo in (self.combo_loc, self.combo_haz):
+            combo.setEnabled(True)
+            combo.setToolTip("")
+
+        df_region = self.full_df.loc[self.full_df["Регион"] == region]
+        hist_years = sorted(
+            int(y) for y in df_region["Год обследования"].dropna().unique()
+        )
 
         if model_key == "history":
-            # Исторические годы
-            years = sorted(
-                str(int(y)) for y in df_region["Год обследования"].dropna().unique()
-            )
+            years = [str(y) for y in hist_years]
+        elif model_key == "catboost":
+            step = int(CatBoostCorrosionModel.MODEL_HORIZON_YEARS)
+            if hist_years:
+                latest = max(hist_years)
+                years = [str(y) for y in range(latest + step, 2036, step)]
+            elif region == self.catboost_region:
+                years = [str(y) for y in CatBoostCorrosionModel.AVAILABLE_YEARS]
+            else:
+                years = []
         else:
-            # Годы для прогноза (от последнего исторического + 1 до 2035)
-            hist_years = sorted(
-                int(y) for y in df_region["Год обследования"].dropna().unique()
-            )
-
             if hist_years:
                 latest = max(hist_years)
                 end_year = 2035
-                if latest < end_year:
-                    years = [str(y) for y in range(latest + 1, end_year + 1)]
-                else:
-                    years = []
+                years = [str(y) for y in range(latest + 1, end_year + 1)] if latest < end_year else []
             else:
                 years = []
 
         self.combo_year.blockSignals(True)
         self.combo_year.clear()
         self.combo_year.addItems(years)
+        if model_key == "catboost" and years:
+            self.combo_year.setCurrentIndex(0)
         self.combo_year.blockSignals(False)
 
         self._update_other_filters(df_region)
@@ -343,60 +351,60 @@ class DashboardWindow(QMainWindow):
         }
 
         val_df = None
+        val_metrics = None
 
         if model_key == "history":
-            # Исторические данные
-            df_geo = self.full_df[
+            source_df = self.full_df[
                 (self.full_df["Регион"] == region) & (self.full_df["Год обследования"] == year)
             ]
-            self.engine = AnalyticsEngine(df_geo)
-            self.current_df = self.engine.filter_data(filters)
-            self.engine.df = self.current_df
         else:
-            # Прогноз модели
             model = self.models.get(model_key)
             if not model:
                 return
 
             try:
-                predicted_df = model.run(self.full_df, region, year)
+                source_df = model.run(self.full_df, region, year)
             except Exception as e:
                 QMessageBox.warning(self, "Ошибка модели", str(e))
                 return
 
-            if predicted_df.empty:
-                QMessageBox.information(
-                    self, "Модель",
-                    "Недостаточно данных для прогноза."
-                )
+            if source_df.empty:
+                QMessageBox.information(self, "Модель", "Недостаточно данных для прогноза.")
                 return
 
-            self.engine = AnalyticsEngine(predicted_df)
-            self.current_df = self.engine.filter_data(filters)
-            self.engine.df = self.current_df
+            if hasattr(model, "validate"):
+                val_df = model.validate(self.full_df, region)
+                val_metrics = getattr(model, "last_validation_metrics", None)
 
-            val_key = (model_key, region)
-            if val_key not in self._validation_cache:
-                validate_fn = getattr(model, "validate", None)
-                if callable(validate_fn):
-                    try:
-                        self._validation_cache[val_key] = validate_fn(self.full_df, region)
-                    except Exception:
-                        self._validation_cache[val_key] = pd.DataFrame()
-            val_df = self._validation_cache.get(val_key, pd.DataFrame())
+        base_engine = AnalyticsEngine(source_df)
+        self.current_df = base_engine.filter_data(filters)
+        self.engine = AnalyticsEngine(self.current_df)
 
-        # Очищаем старые кастомные вкладки
         while self.table_tabs.count() > 2:
             self.table_tabs.removeTab(2)
         self.table_manager.custom_tables.clear()
         self.table_tabs.setCurrentIndex(0)
 
-        # Обновляем интерфейс
+        if hasattr(self, "dashboard_splitter"):
+            self.dashboard_splitter.setSizes([430, 340])
+        self.chart_stack.setCurrentIndex(0)
         self._refresh_kpi()
-        self.chart_renderer.redraw_all(self.engine, self.current_df, val_df=val_df)
+        self.chart_renderer.redraw_all(
+            self.engine,
+            self.current_df,
+            val_df=val_df,
+            val_metrics=val_metrics,
+        )
         self.table_manager.update_tables(self.engine)
 
+    def _set_standard_kpi_titles(self):
+        self.kpi_total.set_title("Всего дефектов")
+        self.kpi_replacement.set_title("Требуют замены")
+        self.kpi_max.set_title("Макс. глубина")
+        self.kpi_unique.set_title("Уникальных типов")
+
     def _refresh_kpi(self):
+        self._set_standard_kpi_titles()
         k = self.engine.get_kpis()
         self.kpi_total.set_value(k["total"])
         self.kpi_replacement.set_value(k["pipes_replacement"])
@@ -406,7 +414,7 @@ class DashboardWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         central = self.centralWidget()
-        if central and hasattr(self, '_overlay') and self._overlay:
+        if central and hasattr(self, "_overlay") and self._overlay:
             self._overlay.setGeometry(central.rect())
             self._overlay.raise_()
 
